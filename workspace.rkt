@@ -38,7 +38,7 @@
          (only-in "elm/ast.rkt" elm-library-statements elm-def? elm-def-name elm-def-expression elm-retrieve? elm-retrieve-data-type elm-retrieve-codes elm-retrieve-code-property
                   elm-expression-ref? elm-expression-ref-name elm-expression-ref-library elm-term-ref? elm-term-ref-name)
          (only-in "interp.rkt" eval-elm make-ienv rlib-value rlib-eval)
-         (only-in "run.rkt" load-runtime-library valuesets->terminology caching-resolver patient-data patient-class bundled-library)
+         (only-in "run.rkt" load-runtime-library valuesets->terminology caching-resolver patients-data patient-class bundled-library)
          (only-in "model/modelinfo.rkt" find-model current-model-providers)
          (only-in "model/structure-definitions.rkt" structure-definitions->model logical-model?)
          (only-in "elm/ast.rkt" elm-library-usings elm-using-local-id elm-using-version elm-using-uri)
@@ -340,7 +340,7 @@
   ;; a type's records read once for the run, then scoped to each patient by the model
   (define all (make-hash))
   (define (all-of type) (hash-ref! all type (lambda () ((data-source-all ds) type))))
-  (define (data-of pid) (patient-data all-of pid))
+  (define data-of (patients-data all-of))
   (define (rlib-for pid)
     (load-runtime-library lib #:resolver resolver #:data (data-of pid) #:valuesets vs #:parameters params #:offset 0))
   (values src elm defines rlib-for data-of m))

@@ -48,12 +48,18 @@
 
 ;; mentioned : message -> regexp|#f   what finds, in the source, the thing a message is about: the
 ;; quoted unit of "'<u>' is not a UCUM unit", the name (its last segment, quoted or not, as a whole
-;; word) of "unknown function|identifier '<name>'"
+;; word) of "unknown function|identifier '<name>'", the element of "has no element '<name>'"
 (define (mentioned message)
   (match message
     [(pregexp #px"'([^']+)' is not a UCUM unit" (list _ unit)) (regexp (regexp-quote (string-append "'" unit "'")))]
     [(pregexp #px"unknown (?:function|identifier) '?([^' (]+(?: [^' (]+)*)'?" (list _ name))
      (pregexp (string-append "(?<![A-Za-z0-9_])\"?" (regexp-quote (last (string-split name "."))) "(?![A-Za-z0-9_])"))]
+    ;; "<Type> has no element '<name>'": the name where it is read, after a dot
+    [(pregexp #px"has no element '([^']+)'" (list _ name))
+     (pregexp (string-append "(?<=[.])\"?" (regexp-quote name) "(?![A-Za-z0-9_])"))]
+    ;; "<Class>.<element> is a <type>, but the value given is …": the element where it is given
+    [(pregexp #px"[A-Za-z0-9_]+[.]([A-Za-z0-9_]+) is an? [^,]+, but the value given" (list _ name))
+     (pregexp (string-append "(?<![A-Za-z0-9_.])" (regexp-quote name) "(?=\\s*:)"))]
     [_ #f]))
 
 ;; definition-body : text position -> (values from to)   the definition that starts at the (0-based)

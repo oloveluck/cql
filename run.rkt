@@ -48,6 +48,8 @@
   ;; patient-data : (class-name -> records) patient-key -> (class-name model -> records)   every record
   ;; of a class, scoped to one patient by the model's relationships (the records read once per class)
   [patient-data         (-> procedure? string? (-> string? model? (listof hash?)))]
+  ;; patients-data : the same for every patient of a run, a class's records sorted to their patients once
+  [patients-data        (-> procedure? (-> string? (-> string? model? (listof hash?))))]
   ;; patient-class : model -> (values class-name key-element) | (values #f #f)   the Patient context's
   ;; class (its unqualified name, as data names it) and the element that keys it
   [patient-class        (-> model? (values (or/c string? #f) (or/c string? #f)))]
@@ -185,35 +187,85 @@
   (define ctx (model-context m "Patient"))
   (if ctx (values (local-name (context-info-type ctx)) (context-info-key-element ctx)) (values #f #f)))
 
-(define (patient-data all-of pid)
-  (define memo (make-hash))
-  (lambda (type m)
-    (hash-ref! memo (cons type m)
-               (lambda ()
-                 (define-values (pclass key) (patient-class m))
-                 (define rs (all-of type))
-                 (if (equal? type pclass)
-                     (filter (lambda (r) (equal? (key-string (hash-ref r (string->symbol key) #f)) pid)) rs)
-                     (filter (in-patient-context m pid) rs))))))
+;; patients-data : (class-name -> records) -> (patient-key -> (class-name model -> records))
+;; Each patient's records of a class, with the class's records sorted to their patients ONCE for all
+;; of them (`scope-records`): asked patient by patient, every record of a class was held to every
+;; patient (200 patients and 1,000 observations: 200,000 walks of a record's references, 1.4 s of a
+;; 1.4 s run).
+(define (patients-data all-of)
+  (define scopes (make-hash))                      ; (cons class-name model) -> Scope
+  (define (scope-of type m) (hash-ref! scopes (cons type m) (lambda () (scope-records m type (all-of type)))))
+  (lambda (pid)
+    (define memo (make-hash))
+    (lambda (type m) (hash-ref! memo (cons type m) (lambda () (scope-ref (scope-of type m) pid))))))
+
+;; patient-data : (class-name -> records) patient-key -> (class-name model -> records)
+(define (patient-data all-of pid) ((patients-data all-of) pid))
+
+;; A Scope is (scope own everyone): a class's records by the patient each is in the context of —
+;; `own` : patient key -> (listof (cons position record)), `everyone` the records that are every
+;; patient's — each list in the records' own order (ascending position).
+(struct scope (own everyone))
+
+;; scope-records : model class-name records -> Scope
+;; a record of the Patient context class is the patient's whose key it has; any other is sorted by
+;; `patient-reach`
+(define (scope-records m type rs)
+  (define-values (pclass key) (patient-class m))
+  (define own (make-hash))
+  (define (add! pid entry) (hash-update! own pid (lambda (es) (cons entry es)) '()))
+  (define everyone
+    (cond
+      [(equal? type pclass)
+       (for ([r (in-list rs)] [i (in-naturals)])
+         (define k (key-string (hash-ref r (string->symbol key) #f)))
+         (when k (add! k (cons i r))))
+       '()]
+      [else
+       (define reach (patient-reach m))
+       (for/fold ([everyone '()] #:result (reverse everyone)) ([r (in-list rs)] [i (in-naturals)])
+         (define to (reach r))
+         (cond [(eq? to 'everyone) (cons (cons i r) everyone)]
+               [else (for ([pid (in-list (remove-duplicates to))]) (add! pid (cons i r)))
+                     everyone]))]))
+  (scope (for/hash ([(pid es) (in-hash own)]) (values pid (reverse es))) everyone))
+
+;; scope-ref : Scope patient-key -> records   the patient's records and everyone's, in the records' order
+(define (scope-ref s pid)
+  (let merge ([a (hash-ref (scope-own s) pid '())] [b (scope-everyone s)])
+    (cond [(null? a) (map cdr b)]
+          [(null? b) (map cdr a)]
+          [(< (caar a) (caar b)) (cons (cdar a) (merge (cdr a) b))]
+          [else (cons (cdar b) (merge a (cdr b)))])))
+
+;; A Reach is 'everyone | (listof patient-key): the patients a record is in the context of — every
+;; patient's (a record of the context class itself, or one that names no patient), else those its
+;; relationships to the Patient context name.
+;; patient-reach : model -> (record -> Reach)
+(define (patient-reach m)
+  (define ctx (model-context m "Patient"))
+  (define ctype (and ctx (context-info-type ctx)))
+  (define local (and ctype (local-name ctype)))
+  (define rep (model-representation m))
+  (define steps (make-hash))                       ; a relationship's path -> its steps
+  (lambda (r)
+    (define type (record-type-name m r))
+    (define paths (if type (model-relationships m type "Patient") '()))
+    (define keys (for*/list ([p (in-list paths)]
+                             [v (in-list (values-at (record->node m r) (hash-ref! steps p (lambda () (string-split p ".")))))]
+                             [k (in-value (reference-key rep (if (model-node? v) (model-node-data v) v)))] #:when k)
+                   k))
+    (if (or (equal? type ctype) (null? keys))
+        'everyone
+        (for/list ([k (in-list keys)] #:when (or (not (car k)) (equal? (car k) local))) (cdr k)))))
 
 ;; in-patient-context : model key|#f -> (record -> boolean)
 (define (in-patient-context m pid)
-  (define ctx (model-context m "Patient"))
-  (define ctype (and ctx (context-info-type ctx)))
-  (define rep (model-representation m))
   (cond
     [(not pid) (lambda (r) #t)]
     [else
-     (lambda (r)
-       (define type (record-type-name m r))
-       (define paths (if type (model-relationships m type "Patient") '()))
-       (define keys (for*/list ([p (in-list paths)]
-                                [v (in-list (values-at (record->node m r) (string-split p ".")))]
-                                [k (in-value (reference-key rep (if (model-node? v) (model-node-data v) v)))] #:when k)
-                      k))
-       (or (equal? type ctype)
-           (null? keys)
-           (for/or ([k (in-list keys)]) (and (equal? (cdr k) pid) (or (not (car k)) (equal? (car k) (local-name ctype)))))))]))
+     (define reach (patient-reach m))
+     (lambda (r) (let ([to (reach r)]) (or (eq? to 'everyone) (and (member pid to) #t))))]))
 (define (local-name t) (let ([x (regexp-match #rx"[.]([^.]+)$" t)]) (if x (cadr x) t)))
 (define (key-string v) (cond [(string? v) v] [(exact-integer? v) (number->string v)] [else #f]))
 ;; values-at : node steps -> (listof value)   the element values along a path, lists fanned out
@@ -353,6 +405,25 @@
   (define cov (hasheq 'resourceType "Coverage" 'id "c1" 'beneficiary (hasheq 'reference "Patient/p2") 'subscriber (hasheq 'reference "Patient/p1")))
   (check-equal? (length ((resources->data (list p1 cov)) "Coverage" fhir)) 1)
   (check-equal? (length ((resources->data (list p1 (hash-remove cov 'subscriber))) "Coverage" fhir)) 0)
+  ;; every patient of a run: a class's records sorted to their patients once give what holding
+  ;; each record to each patient gives (the definition), in the records' order
+  (let* ([named (lambda (id . refs) (for/fold ([o (hasheq 'resourceType "Observation" 'id id)]) ([r (in-list refs)] [k '(subject performer)])
+                                      (hash-set o k (if (eq? k 'performer) (list (hasheq 'reference r)) (hasheq 'reference r)))))]
+         [records (hash "Patient" (list p1 (hasheq 'resourceType "Patient" 'id "p2") (hasheq 'resourceType "Patient"))
+                        "Observation" (list (named "a" "Patient/p1") (named "b") (named "c" "Patient/p2") (named "d" "Patient/p1" "Patient/p1")
+                                            (named "e" "http://s/fhir/Patient/p2") (named "f" "Patient/p2" "Patient/p1") (named "g" "Group/p1")
+                                            (named "h" "p1"))
+                        "Coverage" (list cov (hash-remove cov 'subscriber)))]
+         [all-of (lambda (type) (hash-ref records type '()))]
+         [each (patients-data all-of)])
+    (for* ([pid '("p1" "p2" "nobody")] [type '("Patient" "Observation" "Coverage" "Condition")])
+      (check-equal? ((each pid) type fhir)
+                    (if (equal? type "Patient")
+                        (filter (lambda (r) (equal? (hash-ref r 'id #f) pid)) (all-of type))
+                        (filter (in-patient-context fhir pid) (all-of type)))
+                    (format "~a of ~a" type pid))
+      (check-equal? ((patient-data all-of pid) type fhir) ((each pid) type fhir)))
+    (check-equal? (map (lambda (r) (hash-ref r 'id)) ((each "p1") "Observation" fhir)) '("a" "b" "d" "f" "h")))
   ;; a model whose records do not name their class: the data keyed by class name
   (check-equal? ((resources->data (hash "Visit" (list (hasheq 'id "v1"))) #:patient-context? #f) "Visit" fhir) (list (hasheq 'id "v1")))
   ;; terminology: an expansion, else the enumerated compose; |version ignored; unknown -> #f

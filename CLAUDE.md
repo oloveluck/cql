@@ -627,3 +627,36 @@ operators, `if`/`case`. Layers:
   library's translation error without its text, so `at-the-name` never ran and the error was at
   the define's first column (`Bad.cql:2:1` for `define A: Lst(1)`); it is `2:11`, as `raco cql`
   says it. Found from Python (fhir-api's `run`, a notebook's `%%cql`). The workspace test has it.
+
+- **Found from Python: a run over many patients, a misspelt element, an inline Coding** (2026-11-28;
+  the main repo's CLAUDE.md, "The Python client, third pass"). Held to: every suite (940 tests), the
+  floors where they were (ELM 786/803, QI-Core 1932/2144, QDM 559/723, eCQM 71/76, TCK 1820/1823).
+  - **A class's records are sorted to their patients once a run** (run.rkt `patients-data`,
+    `scope-records`, `scope-ref`, `patient-reach`; workspace.rkt's `prepare` uses it). A workspace
+    run made a `patient-data` for each patient, and each held EVERY record of a class to that
+    patient by walking its references: 200 patients and 1,000 observations were 200,000 walks,
+    1.4 s of a 1.4 s run (7 ms a patient, where the engine takes 0.3). A Scope is a class's
+    records by the patient each is in the context of (and those that are everyone's), in the
+    records' order; `patient-data` is one patient of it, `in-patient-context` the same reading
+    (`patient-reach`: 'everyone, or the patients a record names). The same run: 16 ms. run.rkt's
+    test holds `patients-data` to the definition (each record held to each patient) for records
+    naming one patient, two, nobody, another type, by an absolute url and by a bare id.
+  - **An element its class does not have is a translation error at the element** (compile.rkt
+    `no-element!`, `class-element-names`; error.rkt `mentioned`). `Patient.gendr`, `O.statu` in a
+    query and `Patient.name.famly` translated and answered null (or nothing) for every patient:
+    the one language of the family in which a misspelt element said nothing. Now `Patient has no
+    element 'gendr' (did you mean `gender`?)`, as the reference translator refuses it ("Member
+    gendr not found for type Patient"). Decided only for a class the model holds (not Any, a
+    choice, a tuple, an element the model maps): none of the 172 published libraries of the
+    corpora has one. `tests/unknown-element-test.rkt`.
+  - **An instance of a model's class** (`FHIR.Coding { system: FHIR.uri { value: … } }`). A
+    property of one read as null (interp.rkt `property-step` had no clause for `cql-obj`), so
+    FHIRHelpers made a Concept of no code from a well-written Coding and a retrieve filtered by
+    it found nothing; and a System value given for an element that is a class of the model
+    (`Coding { system: 'http://loinc.org' }`) was taken as it stood. The first is read now; the
+    second is a translation error that says what to write (compile.rkt
+    `system-value-for-model-element?`, `unfit-element-message`: `Coding.system is a uri, but the
+    value given is a String: write system: uri { value: … }`, positioned at the element), as the
+    reference refuses it — a model's conversions go from its types to System's, not back.
+    `render` prints such an instance as its selector writes it (it was a Racket struct).
+    guide.md's common problems have both; `tests/instance-test.rkt`.

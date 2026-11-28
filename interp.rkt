@@ -1279,6 +1279,8 @@
   (cond [(cql-null? v) cql-null]
         [(model-node? v) (node-property v path)]
         [(cql-tuple? v) (hash-ref (cql-tuple-fields v) (string->symbol path) cql-null)]
+        ;; an instance of a model's class written in the library (`FHIR.Coding { system: … }`)
+        [(cql-obj? v) (hash-ref (cql-obj-fields v) (string->symbol path) cql-null)]
         [(cql-code? v) (or (case path [("code") (cql-code-code v)] [("system") (cql-code-system v)]
                                       [("version") (cql-code-version v)] [("display") (cql-code-display v)] [else #f])
                            cql-null)]

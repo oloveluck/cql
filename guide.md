@@ -233,6 +233,14 @@ models:
   a CQL value (`Patient.gender = 'female'`, `O.status = 'final'`) needs FHIRHelpers to convert it
   (4.4.000 for QI-Core); without it the comparison would read the raw FHIR value. `AgeInYears()`,
   retrieves and value-set membership need no include.
+- `Patient has no element 'gendr' (did you mean `gender`?)`: an element its class does not have is
+  a translation error at the element, also through a query's alias (`O.statu`) and a path's later
+  step (`Patient.name.famly`).
+- `Coding.system is a uri, but the value given is a String: write system: uri { value: … }`: an
+  instance of a FHIR class takes FHIR values (`FHIR.Coding { system: FHIR.uri { value:
+  'http://loinc.org' }, code: FHIR.code { value: '4548-4' } }`); a model's conversions go from its
+  types to CQL's, not back. To filter a retrieve by one code, a `code` declaration or a System
+  `Code { system: 'http://loinc.org', code: '4548-4' }` is shorter: `[Observation: code ~ Code { … }]`.
 - `a quantity's unit is written in quotes: 5 'mg'`: a unit is a string (`5 'mg'`, `130 'mm[Hg]'`);
   only the calendar words are written bare (`3 days`, `1 year`). `5 mg` is not CQL.
 - A define is null when you expected false: an operand was null (CQL's logic is three-valued).

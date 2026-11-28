@@ -413,12 +413,33 @@
      (values (elm-instance (ctype->elm-name t)
                            (for/list ([te (in-list elems)])
                              (define-values (vn vt) (compile (cql-tuple-elem-value te) env))
-                             (define want (property-type t (symbol->string (cql-tuple-elem-name te))))
+                             (define name (symbol->string (cql-tuple-elem-name te)))
+                             (define want (property-type t name))
+                             (when (system-value-for-model-element? vt want) (fail (unfit-element-message t name vt want)))
                              (elm-tuple-elem (cql-tuple-elem-name te) (if (and want (conversion-cost vt want)) (coerce vn vt want) vn))))
              t)]
     [_ (fail (format "unsupported expression: ~s" ast))]))
 
 (define (compile1 e env) (let-values ([(n _t) (compile e env)]) n))
+
+;; system-value-for-model-element? : CType CType|#f -> boolean   a System value given for an element
+;; whose type is a class of the model, with no conversion between them (a model's conversions go
+;; from its types to System's, not back): `Coding { system: 'http://loinc.org' }` in a FHIR
+;; library, where `system` is a FHIR.uri
+(define (system-value-for-model-element? vt want)
+  (and (string? vt) (string? want)
+       (not (regexp-match? #rx"[.]" vt)) (not (member vt '("Any")))
+       (regexp-match? #rx"[.]" want)
+       (not (conversion-cost vt want))))
+
+;; unfit-element-message : CType element-name CType CType -> string   what to write instead: the
+;; model's own primitive around the value, when the element's type has a `value`
+(define (unfit-element-message t name vt want)
+  (format "~a.~a is a ~a, but the value given is a ~a~a"
+          (ctype->string t) name (ctype->string want) (ctype->string vt)
+          (if (property-type want "value")
+              (format ": write ~a: ~a { value: … }" name (ctype->string want))
+              "")))
 
 ;; minimum/maximum of a System type -> the boundary value as a canonical ELM literal/constructor
 (define (minmax-elm which t)
@@ -1299,10 +1320,12 @@
      (if (mapped-element? t (symbol->string name))
          (map-property #f (symbol->string (cql-ref-name target)) t (symbol->string name))
          (values (elm-property #f (symbol->string name) (symbol->string (cql-ref-name target)))
-                 (or (property-type t (symbol->string name)) "Any")))]
+                 (or (property-type t (symbol->string name)) (no-element! t (symbol->string name)) "Any")))]
     [else
      (define-values (tn tt) (compile target env))
-     (define pt (or (property-type tt (symbol->string name)) "Any"))
+     (define pt (or (property-type tt (symbol->string name))
+                    (and (not (mapped-element? tt (symbol->string name))) (no-element! tt (symbol->string name)))
+                    "Any"))
      (cond
        [(mapped-element? tt (symbol->string name)) (map-property tn #f tt (symbol->string name))]
        ;; a property of a LIST of model values flattens, as the reference translator writes it:
@@ -1322,6 +1345,25 @@
             (values (elm-unary "Flatten" q #f) el)
             (values q pt))]
        [else (values (elm-property tn (symbol->string name) #f) pt)])]))
+
+;; no-element! : CType element-name -> #f   raises when the type is a class of the model (or a list
+;; of one) that has no such element, with the nearest of the names it has: `Patient.gendr` and
+;; `O.statu` translated, and answered null for every patient (the reference translator: "Member
+;; gendr not found for type Patient"). Anything whose elements are not known here — Any, a choice,
+;; a tuple, a class the model does not hold — is left as it was.
+(define (no-element! t name)
+  (define m (lctx-model (L)))
+  (define class (if (list-ctype? t) (ctype-element t) t))
+  (when (and m (string? class) (regexp-match? #rx"[.]" class) (model-class m class))
+    (fail (format "~a has no element '~a'~a" (ctype->string class) name
+                  (did-you-mean name (class-element-names m class)))))
+  #f)
+
+;; class-element-names : model class-name -> (listof string)   its elements and its bases'
+(define (class-element-names m class)
+  (let loop ([t class])
+    (define ci (and t (model-class m t)))
+    (if ci (append (hash-keys (class-info-elements ci)) (loop (class-info-base ci))) '())))
 
 ;; property-type : CType string -> CType|#f
 (define system-properties

@@ -122,6 +122,12 @@
                                             (format "~a: ~a" k (render val))) ", ") "}")]
     [(cql-ratio? v) (format "~a : ~a" (render (cql-ratio-numerator v)) (render (cql-ratio-denominator v)))]
     [(cql-code? v) (format "Code '~a' from ~a" (cql-code-code v) (cql-code-system v))]
+    ;; an instance of a class written in the library, as its selector writes it (elements by name)
+    [(cql-obj? v)
+     (format "~a{~a}" (regexp-replace #rx"^{[^}]*}" (cql-obj-class v) "")
+             (string-join (for/list ([k (in-list (sort (hash-keys (cql-obj-fields v)) symbol<?))])
+                            (format "~a: ~a" k (render (hash-ref (cql-obj-fields v) k))))
+                          ", "))]
     [(cql-concept? v) (format "Concept{~a}" (string-join (map render (cql-concept-codes v)) ", "))]
     ;; a model's data (a FHIR Quantity, a resource) is the JSON it is, not a Racket struct
     [(model-node? v) (with-handlers ([exn:fail? (lambda (_) (format "~a" v))]) (jsexpr->string (model-node-data v)))]
