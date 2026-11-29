@@ -522,8 +522,10 @@ apply to its includes. A definition that does not translate raises its error whe
 @racket[dir], else @racket[bundled-library]; cached. How the command line and a @hash-lang[] @tt{cql}
 module find their includes.}
 @defproc[(bundled-library [name (or/c symbol? string?)] [version (or/c string? #f)]) (or/c cql-library? #f)]{
-A library shipped in the package's @tt{libraries/}: @tt{<name>-<version>.cql} when that version is
-there, else @tt{<name>.cql} (FHIRHelpers 4.4.000 and 4.0.1).}
+A library the package ships (the @tt{.cql} files of its @tt{libraries/}): @tt{<name>-<version>.cql}
+when that version is there, else @tt{<name>.cql} (FHIRHelpers 4.4.000 and 4.0.1). These are parsed
+and translated once, when the package itself is built, so including one costs a program no parsing
+or translation; a @tt{FHIRHelpers.cql} beside your own file is used in its place.}
 @defproc[(cql-value [text string?] [#:offset offset (or/c exact-integer? #f) #f]) any/c]{
 A CQL expression's value with no data or library, such as a parameter's:
 @racket[(cql-value "Interval[@2024-01-01T00:00:00Z, @2025-01-01T00:00:00Z)")]. Raises

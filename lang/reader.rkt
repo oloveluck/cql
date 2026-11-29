@@ -10,10 +10,12 @@ cql/base
 ;; translate it, and emit a single form into the cql/base module language:
 ;;   (cql-library-form <library AST> <source text> <its ELM> ((<name> <version> <ELM>) …) (<file> …))
 ;; the library's translation, the translation of every library its includes reach (by the name and
-;; version asked for), and the files those were read from. The built module KEEPS the translations
-;; and runs from them — nothing is parsed or translated when it is loaded — and is rebuilt when one
-;; of the files changes (cql/base registers them with the compilation manager). A parse or
-;; translation failure raises, positioned in this file.
+;; version asked for; not of a library the engine ships, FHIRHelpers, whose translation the engine
+;; holds), and the files the includes were read from. The built module KEEPS the translations and
+;; runs from them — nothing is parsed or translated when it is loaded — and is rebuilt when one of
+;; the files changes (cql/base registers them with the compilation manager). A parse or translation
+;; failure raises, positioned in this file. (fhir/lang/kept states the rule the family's module
+;; languages share.)
 
 (require (only-in cql/parser/parse parse-cql)
          (only-in fhir/result/result ok? ok-value err-error)
@@ -32,8 +34,9 @@ cql/base
     [(ok? r)
      (define lib (ok-value r))
      (define dir (source-directory src))
-     (define elm (translate! lib dir text))
-     (define-values (includeds files) (library-translation lib dir))
+     (define resolver (directory-resolver dir))      ; one reading of the includes for the whole build
+     (define elm (translate! lib resolver text))
+     (define-values (includeds files) (library-translation lib dir resolver))
      (list (datum->syntax #f (list 'cql-library-form lib text elm includeds (map path->string files))))]
     [else (let ([d (cql-error-diagnostic (err-error r))])
             (if d (raise-diagnostic d) (error 'cql (cql-error-string (err-error r)))))]))
@@ -44,13 +47,13 @@ cql/base
   (or (and (path? src) (let-values ([(d _n _x) (split-path (path->complete-path src))]) (and (path? d) d)))
       (current-directory)))
 
-;; translate! : library dir text -> elm-library   every definition translated when the module compiles
-;; (`raco make`, `racket`): the first translation error fails the compile at its `define` (as
-;; `raco cql` reports it); warnings (the choice-timing trap) are printed and do not. Includes resolve
-;; beside the file, then the bundled libraries.
-(define (translate! lib dir text)
+;; translate! : library resolver text -> elm-library   every definition translated when the module
+;; compiles (`raco make`, `racket`): the first translation error fails the compile at its `define`
+;; (as `raco cql` reports it); warnings (the choice-timing trap) are printed and do not. Includes
+;; resolve beside the file, then the libraries the engine ships.
+(define (translate! lib resolver text)
   (define-values (elm errors warnings)
-    (parameterize ([current-library-resolver (directory-resolver dir)])
+    (parameterize ([current-library-resolver resolver])
       (compile-library/diagnostics lib)))
   (for ([w (in-list warnings)]) (eprintf "~a\n" (diagnostic->string w)))
   (when (pair? errors)

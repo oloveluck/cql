@@ -690,13 +690,62 @@ operators, `if`/`case`. Layers:
   included libraries loads in 8 ms (130-150) and its first `evaluate` takes 36 ms (51); its
   compiled file is 138 KB (49). Staleness is Racket's own: a program run over compiled files without
   `raco make` runs what was last built (consistently: the module holds its includes' translations
-  too). Not done: the bundled FHIRHelpers is still parsed and translated in every process that
-  runs CQL from TEXT (the workspace, `raco cql`, fhir-api: about 30 ms).
+  too). The bundled FHIRHelpers was still parsed and translated in every process that ran CQL
+  from TEXT: since the same day it is translated when the engine is built (below, "The libraries
+  the engine ships").
 
 - **The grammar's parser loads when a chunk needs it** (2026-11-29): parser/parse.rkt required
   brag's parser of grammar.rkt with the module, though descent reads all but a few forms and
   every text without a mistake in them: 76 ms of each process that reads CQL text (`raco cql`,
   the workspace, fhir-api). It is `lazy-require`d (`g:parse-to-datum`), as fhirpath's is; the two
   bundled FHIRHelpers parse without it. Found measuring what precompiling the bundled FHIRHelpers
-  would save (parse 11 ms + translation, about 25 ms a process): that was not built — a second
-  kept form and its staleness rules for less than the grammar cost.
+  would save (parse 11 ms + translation, about 25 ms a process): not built then ("a second
+  kept form and its staleness rules"); built the same day, the owner's way — no second form is
+  STORED (next).
+
+- **The libraries the engine ships are translated when the engine is built** (2026-11-29; the
+  owner: "FHIRHelpers could be precompiled in the engine … No need for it to be stored as ELM or
+  CQL? Just the source can be. I want to do a pass on the quality of the implementation of this
+  idea"). `libraries/*.cql` are the only source in the repository. **bundled.rkt** (new) holds a
+  macro, `translated-libraries`, that parses and translates each file it names WHILE bundled.rkt
+  IS COMPILED — it loads the parser and the translator with `dynamic-require` inside the macro,
+  so a program that loads the engine declares neither — registers each `.cql` with the
+  compilation manager (an edit rebuilds the engine's module; the parser and the translator are
+  its build's dependencies, recorded by the manager), fails the build on a file that does not
+  parse or a definition that does not translate, and leaves in the compiled module the two forms
+  of each library as bytes (racket/fasl), read back the first time one is asked for and the same
+  object ever after: `bundled-library` (the AST: an includer is typed by it), `bundled-elm` (what
+  runs), `bundled-file`. Its test is the law: what the build kept is what the source parses and
+  translates to now, for every `.cql` file of `libraries/` (which catches the one thing the
+  build cannot name: a regenerated ModelInfo).
+  - **run.rkt**: `bundled-library` answers the engine's object and remembers its kept translation
+    as its translation (`compiled-libraries`, with the include closure among the shipped
+    libraries — `include-closure` is a function of the resolver now), so `translator` answers it
+    for every resolver and translates nothing; `link-runtime-library` finds an include that is
+    not among a module's kept ones in the engine (`bundled-elm`); `library-translation` leaves a
+    shipped library out of what a `#lang cql` module keeps (told by identity: a shipped library is
+    the same object whoever asks) and still lists its `.cql` as the module's dependency (the
+    module's own translation was typed by it). A `FHIRHelpers.cql` BESIDE a file takes the
+    shipped one's place, as before, and is then kept by the module. `file-beside` is the one
+    reading of "<Name>.cql in the directory"; `library-file`, `bundled-file`'s directory scan and
+    `shared-translation` are gone (the last interned equal translations so that modules which
+    each kept FHIRHelpers ran one copy: none keeps it now).
+  - **lang/reader.rkt** reads the includes once (one resolver for the checked translation and
+    for `library-translation`); **base.rkt** lost the branches for "no form" (an empty file is
+    an empty library: the reader always writes one), writes `elm-json` when it is first asked
+    for (`define-forced`; it was written at every load), and takes `define-forced` and
+    `define-reader-form` from `fhir/lang/kept`, the foundation's one statement of the rule the
+    four module languages follow (with the helpers their build tests share: `(submod
+    fhir/lang/kept testing)`).
+  Measured (one machine, back to back): including FHIRHelpers in a process that has the
+  translator loaded 19.5 -> 2.7 ms; a `#lang cql` module that includes it is 33 KB compiled (58)
+  and loads and runs in the same time (the kept translation was a literal of the module, it is a
+  read of the engine's bytes: about 1 ms either way); `raco cql` over a small library 567 ->
+  551-561 ms, inside the noise of a process start. So this is the right shape more than a
+  speed-up: one stored form, and no process translates the helpers.
+  "As native code": what is kept is the translated library (ELM) inside the engine's compiled
+  file, run by the same closure-compiling evaluator as any library. Machine code for each CQL
+  function would need an ELM -> Racket generator (a third evaluator to hold equal to two).
+  Measured, to size it: a call of `FHIRHelpers.ToString` costs about 2 µs over the comparison
+  it serves (4.9 against 2.8 µs for `Patient.gender = 'female'`), `ToConcept` about 8 µs a
+  record. Not built. Suite 950 -> 981 tests; every floor where it was.

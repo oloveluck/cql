@@ -17,9 +17,10 @@
 ;;; Parameters (e.g. "Measurement Period") apply to every library in the evaluation, the way a
 ;;; measure evaluator passes them; a library's own default is used otherwise.
 
-(require racket/contract racket/match racket/list racket/string racket/file racket/runtime-path racket/lazy-require json
+(require racket/contract racket/match racket/list racket/string racket/file racket/lazy-require json
          "parser/ast.rkt"
          "resolver.rkt"
+         (prefix-in shipped: "bundled.rkt")
          (only-in "interp.rkt" make-rlib rlib-value runtime rlib? eval-elm make-ienv)
          (only-in "elm/ast.rkt" elm-library? elm-library-id elm-library-version elm-library-includes
                   elm-include-local-id elm-include-path elm-include-version
@@ -33,7 +34,8 @@
          (only-in fhir/result/result ok? ok-value err-error))
 
 ;; The parser and the translator are loaded when a library's TEXT is first read or translated: a
-;; program that runs libraries translated when it was built (`#lang cql` modules) never loads them.
+;; program that runs libraries translated when it was built (`#lang cql` modules, and the libraries
+;; the engine ships: bundled.rkt) never loads them.
 (lazy-require ["parser/parse.rkt" (parse-cql parse-cql-expr)]
               ["compile.rkt" (compile-library/partial compile-expr)])
 
@@ -50,24 +52,23 @@
                              rlib?)]
   ;; link-runtime-library : the runtime library of a TRANSLATED library and the translated libraries
   ;; its includes resolved to (an Included is (list name version elm-library): the name and version
-  ;; an include asks for, and what answers it) — no CQL text is read or translated
+  ;; an include asks for, and what answers it; an include not among them is a library the engine
+  ;; ships) — no CQL text is read or translated
   [link-runtime-library (->* (elm-library? (listof (list/c string? (or/c string? #f) elm-library?)))
                              (#:data procedure? #:valuesets procedure? #:parameters hash?
                               #:offset (or/c exact-integer? #f))
                              rlib?)]
-  ;; library-translation : a library and the directory its includes are found in ->
-  ;; (values Includeds files): every library its includes reach, translated, and the files they were
-  ;; read from — what a `#lang cql` module keeps when it is built, and what it is rebuilt for
-  [library-translation  (-> cql-library? (or/c path-string? #f)
-                            (values (listof (list/c string? (or/c string? #f) elm-library?)) (listof path?)))]
+  ;; library-translation : a library and the directory its includes are found in (and the resolver
+  ;; over that directory, when the caller has one) -> (values Includeds files): every library its
+  ;; includes reach that the engine does not ship, translated, and the files the includes were read
+  ;; from — what a `#lang cql` module keeps when it is built, and what it is rebuilt for
+  [library-translation  (->* (cql-library? (or/c path-string? #f)) (procedure?)
+                             (values (listof (list/c string? (or/c string? #f) elm-library?)) (listof path?)))]
   ;; evaluate-translated : the named defines of a translated library over these resources
   [evaluate-translated  (->* (elm-library? (listof (list/c string? (or/c string? #f) elm-library?)) (listof string?)
                                            (listof hash?))
                              (#:parameters hash? #:valuesets (listof (or/c hash? list?)) #:offset (or/c exact-integer? #f))
                              hash?)]
-  ;; shared-translation : elm-library -> elm-library   the one object for equal translations in this
-  ;; process (two modules that each keep FHIRHelpers' translation run one copy of it)
-  [shared-translation   (-> elm-library? elm-library?)]
   ;; resources->data : Resources -> (class-name model -> (listof jsexpr))   the retrieve source: a
   ;; class's records, scoped to the context patient by that model
   [resources->data      (->* ((or/c (listof hash?) hash?)) (#:patient-context? boolean?) (-> string? model? (listof hash?)))]
@@ -83,9 +84,10 @@
   [measure-populations  (-> hash? rlib? (hash/c string? exact-nonnegative-integer?))]
   [measure-group-populations (-> hash? rlib? (listof (hash/c string? exact-nonnegative-integer?)))]
   [read-json-files      (-> path-string? (listof hash?))]
-  ;; bundled-library : name version|#f -> cql-library|#f   a library shipped in libraries/:
-  ;; <name>-<version>.cql when that version is there, else <name>.cql (what a CLI run or a workspace
-  ;; includes without supplying it)
+  ;; bundled-library : name version|#f -> cql-library|#f   a library the engine ships (libraries/:
+  ;; <name>-<version>.cql when that version is there, else <name>.cql), as the engine's build parsed
+  ;; it — what a CLI run or a workspace includes without supplying it. Its translation was made by
+  ;; that build too: nothing is read, parsed or translated here.
   [bundled-library      (-> (or/c symbol? string?) (or/c string? #f) (or/c cql-library? #f))]
   ;; directory-resolver : dir|#f -> (name version -> cql-library|#f)   <Name>.cql in dir, else a
   ;; bundled library — how a CLI run and a #lang cql module find their includes
@@ -119,8 +121,11 @@
                               #:parameters [params (hash)] #:offset [offset #f])
   (define by-request (for/hash ([i (in-list includeds)]) (values (cons (car i) (cadr i)) (caddr i))))
   (define (included i)
-    (hash-ref by-request (cons (elm-include-path i) (elm-include-version i))
-              (lambda () (error 'cql-run "library ~a not found" (elm-include-path i)))))
+    (define name (elm-include-path i))
+    (define version (elm-include-version i))
+    (or (hash-ref by-request (cons name version) #f)
+        (shipped:bundled-elm name version)
+        (error 'cql-run "library ~a not found" name)))
   (link elm included (runtime data valuesets offset) params offset))
 
 ;; link : elm-library (elm-include -> elm-library) runtime params offset -> rlib
@@ -148,20 +153,24 @@
                             rt all-params))))
   (build main))
 
-;; translator : resolver -> (cql-library -> elm-library)   a library translated, once for the same
-;; library over the same includes (the libraries its includes resolve to, and theirs)
-(define (translator resolver)
-  ;; include-closure : cql-library -> (listof cql-library|#f)   what the library's translation reads
-  ;; besides its own text: the libraries its includes resolve to, and theirs, depth first (#f: an
-  ;; include that is not found; a cycle adds nothing)
+;; include-closure : resolver -> (cql-library -> (listof cql-library|#f))   what a library's
+;; translation reads besides its own text: the libraries its includes resolve to, and theirs, depth
+;; first (#f: an include that is not found; a cycle adds nothing)
+(define (include-closure resolver)
   (define closures (make-hasheq))
-  (define (include-closure ast)
+  (define (closure ast)
     (hash-ref! closures ast
                (lambda ()
                  (hash-set! closures ast '())
                  (append* (for/list ([d (in-list (cql-library-defs ast))] #:when (cql-include? d))
                             (define src (resolver (cql-include-lib d) (cql-include-version d)))
-                            (cons src (if src (include-closure src) '())))))))
+                            (cons src (if src (closure src) '())))))))
+  closure)
+
+;; translator : resolver -> (cql-library -> elm-library)   a library translated, once for the same
+;; library over the same includes (the libraries its includes resolve to, and theirs)
+(define (translator resolver)
+  (define closure (include-closure resolver))
   ;; a library whose definitions partly fail to translate still runs: a failed definition raises its
   ;; error when evaluated (a library that does not translate at all is an error here)
   (define (translate* ast)
@@ -171,38 +180,42 @@
             (error 'cql-run "~a: ~a" (cql-library-id ast)
                    (let ([e (car errors)]) (if (cql-error? e) (cql-error-string e) e)))))))
   (lambda (ast)
-    (define includes (include-closure ast))
+    (define includes (closure ast))
     (define hit (hash-ref compiled-libraries ast #f))
     (cond [(and hit (same-libraries? (translation-includes hit) includes)) (translation-elm hit)]
           [else (define elm (translate* ast))
                 (hash-set! compiled-libraries ast (translation elm includes))
                 elm])))
 
-;; library-translation : cql-library dir|#f -> (values (listof Included) (listof path))
+;; library-translation : cql-library dir|#f [resolver] -> (values (listof Included) (listof path))
 ;; every include the library reaches (its own, and those of what they resolve to), each (name,
-;; version) asked for once, with what it resolves to translated as a run translates it; and the files
-;; those libraries were read from. An include nothing answers is left out: the library's own
-;; translation has said so.
-(define (library-translation lib dir)
-  (define resolver (directory-resolver dir))
+;; version) asked for once. What an include resolves to is translated as a run translates it and
+;; kept — unless it is a library the engine ships, whose translation the engine holds
+;; (link-runtime-library finds it there) — and the file it was read from is listed either way: the
+;; includer's own translation was typed by it. An include nothing answers is left out: the library's
+;; own translation has said so.
+(define (library-translation lib dir [resolver (directory-resolver dir)])
   (define translate (translator resolver))
   (define seen (make-hash))                  ; (name . version) -> #t, in the order met
+  (define (with-file file files) (if (and file (not (member file files))) (cons file files) files))
   (define-values (includeds files)
     (let walk ([ast lib] [includeds '()] [files '()])
       (for/fold ([includeds includeds] [files files])
                 ([d (in-list (cql-library-defs ast))]
                  #:when (cql-include? d)
                  #:unless (hash-ref seen (cons (cql-include-lib d) (cql-include-version d)) #f))
-        (define name (cql-include-lib d))
+        (define name (symbol->string (cql-include-lib d)))
         (define version (cql-include-version d))
-        (hash-set! seen (cons name version) #t)
-        (define src (resolver name version))
+        (hash-set! seen (cons (cql-include-lib d) version) #t)
+        (define src (resolver (cql-include-lib d) version))
         (cond
-          [src (define file (library-file dir name version))
-               (walk src
-                     (cons (list (symbol->string name) version (translate src)) includeds)
-                     (if (and file (not (member file files))) (cons file files) files))]
-          [else (values includeds files)]))))
+          [(not src) (values includeds files)]
+          ;; a shipped library is the same object whoever asks: its includes are shipped ones too
+          [(eq? src (shipped:bundled-library name version))
+           (values includeds (with-file (shipped:bundled-file name version) files))]
+          [else (walk src
+                      (cons (list name version (translate src)) includeds)
+                      (with-file (file-beside dir name) files))]))))
   (values (reverse includeds) (reverse files)))
 
 ;; evaluate-translated : elm-library (listof Included) (listof name) resources … -> (hash name -> value)
@@ -211,12 +224,6 @@
   (define rl (link-runtime-library elm includeds #:data (resources->data resources) #:parameters params
                                    #:valuesets (valuesets->terminology vss) #:offset offset))
   (for/hash ([name (in-list names)]) (values name (rlib-value rl name))))
-
-;; shared-translation : elm-library -> elm-library   equal translations are one object in a process:
-;; what is remembered for a translated library (its tables, its compiled closures) is remembered by
-;; the object, and every built module that includes FHIRHelpers keeps a copy of its translation
-(define shared (make-ephemeron-hash))
-(define (shared-translation elm) (hash-ref! shared elm (lambda () elm)))
 
 ;; caching-resolver : (name version -> cql-library|#f) -> (name version -> cql-library|#f)
 (define (caching-resolver resolver)
@@ -392,7 +399,6 @@
                                            'code (hash-ref c 'code #f)))))
       v))
 
-(define-runtime-path bundled-dir "libraries")
 (define (cql-value text #:offset [offset #f])
   (define p (parse-cql-expr text))
   (unless (ok? p) (error 'cql-value "~a" (cql-error-string (err-error p))))
@@ -400,32 +406,35 @@
   (unless (ok? c) (error 'cql-value "~a" (cql-error-string (err-error c))))
   (parameterize ([current-evaluation-offset offset]) (eval-elm (ok-value c) (make-ienv))))
 
+;; directory-resolver : dir|#f -> resolver   <Name>.cql in dir when it is there and parses, else a
+;; library the engine ships
 (define (directory-resolver dir)
   (caching-resolver
    (lambda (name version)
-     (define f (and dir (build-path dir (format "~a.cql" name))))
-     (or (and f (file-exists? f) (read-library f))
+     (define f (file-beside dir name))
+     (or (and f (read-library f))
          (bundled-library name version)))))
-(define (bundled-library name version)
-  (define f (bundled-file name version))
-  (and f (read-library f)))
+;; file-beside : dir|#f name -> path|#f   <Name>.cql in dir (a complete path), when there is one
+(define (file-beside dir name)
+  (define f (and dir (simplify-path (path->complete-path (build-path dir (format "~a.cql" name))))))
+  (and f (file-exists? f) f))
 ;; read-library : path -> cql-library|#f   the file's library, #f when it does not parse
 (define (read-library f) (let ([r (parse-cql (file->string f))]) (and (ok? r) (ok-value r))))
-;; bundled-file : name version|#f -> path|#f   the shipped file bundled-library reads
-(define (bundled-file name version)
-  (for/first ([f (in-list (list (and version (build-path bundled-dir (format "~a-~a.cql" name version)))
-                                (build-path bundled-dir (format "~a.cql" name))))]
-              #:when (and f (file-exists? f)))
-    f))
-;; library-file : dir|#f name version|#f -> path|#f   the file directory-resolver answers an include
-;; from: <Name>.cql in dir when it parses, else the bundled library's
-(define (library-file dir name version)
-  (define beside (and dir (build-path dir (format "~a.cql" name))))
-  (simplify-path
-   (path->complete-path
-    (or (and beside (file-exists? beside) (read-library beside) beside)
-        (bundled-file name version)
-        (build-path "nothing")))))
+
+;; bundled-library : name version|#f -> cql-library|#f   a shipped library, with the translation the
+;; engine's build made of it remembered as its translation: `translator` answers it for as long as
+;; the library's includes resolve to what they did in that build (the shipped libraries)
+(define (bundled-library name version)
+  (define n (if (symbol? name) (symbol->string name) name))
+  (define ast (shipped:bundled-library n version))
+  (when (and ast (not (hash-ref compiled-libraries ast #f)))
+    (hash-set! compiled-libraries ast
+               (translation (shipped:bundled-elm n version) (shipped-closure ast))))
+  ast)
+;; shipped-closure : cql-library -> (listof cql-library|#f)   a shipped library's include closure
+;; among the shipped libraries
+(define shipped-closure
+  (include-closure (lambda (name version) (shipped:bundled-library (symbol->string name) version))))
 
 ;; read-json-files : dir -> (listof jsexpr)   every *.json under dir (MeasureReports excluded); a file
 ;; holding a JSON array gives its objects
@@ -485,6 +494,15 @@
 ;; ---- living examples ------------------------------------------------------------------------
 (module+ test
   (require rackunit)
+  ;; a shipped library comes translated: the translator answers the translation the engine's build
+  ;; kept (the same object for every resolver that answers the shipped library), and translates
+  ;; nothing — under a resolver that answers ANOTHER library for one of its includes it would
+  (let ([helpers (bundled-library 'FHIRHelpers "4.0.1")])
+    (check-eq? helpers (bundled-library "FHIRHelpers" "3.0.0"))
+    (check-eq? ((translator bundled-library) helpers) (shipped:bundled-elm "FHIRHelpers" "4.0.1"))
+    (check-eq? ((translator (directory-resolver #f)) helpers) (shipped:bundled-elm "FHIRHelpers" "4.0.1"))
+    (check-equal? (shipped-closure helpers) '())
+    (check-false (bundled-library "NoSuchLibrary" #f)))
   ;; data: a Bundle flattens; in a Patient context another patient's resources are not retrieved
   (define p1 (hasheq 'resourceType "Patient" 'id "p1"))
   (define mine (hasheq 'resourceType "Observation" 'id "o1" 'subject (hasheq 'reference "Patient/p1")))
