@@ -11,9 +11,8 @@
 ;;; returned as (err (cql-error 'parse …)). Results are memoized (prefab ASTs are immutable, so
 ;;; sharing is safe).
 
-(require racket/contract racket/match
+(require racket/contract racket/match racket/lazy-require
          (only-in racket/list take drop last filter-map)
-         (prefix-in g: "grammar.rkt")
          "lexer.rkt"
          (only-in brag/support srcloc-token? srcloc-token-token srcloc-token-srcloc token-struct? token-struct-type
                   token-struct-skip? token token-struct-val)
@@ -23,6 +22,11 @@
          (only-in fhir/diagnostic exn->diagnostic diagnostic->string diagnostic diagnostic-loc loc loc-line loc-column loc-position
                   loc-source exn:fail:diagnostic error-position attach-loc! attached-loc)
          (only-in fhir/result/result ok err ok? err?))
+
+;; brag's parser of the grammar reads what descent leaves (a text with a mistake in it, the few
+;; forms the grammar reads two ways): it is loaded when a chunk first needs it, not with the
+;; parser — its tables were a fifth of what a process that runs CQL from text loaded to start
+(lazy-require ["grammar.rkt" ([parse-to-datum g:parse-to-datum])])
 
 (provide
  (contract-out

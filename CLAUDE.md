@@ -692,3 +692,11 @@ operators, `if`/`case`. Layers:
   `raco make` runs what was last built (consistently: the module holds its includes' translations
   too). Not done: the bundled FHIRHelpers is still parsed and translated in every process that
   runs CQL from TEXT (the workspace, `raco cql`, fhir-api: about 30 ms).
+
+- **The grammar's parser loads when a chunk needs it** (2026-11-29): parser/parse.rkt required
+  brag's parser of grammar.rkt with the module, though descent reads all but a few forms and
+  every text without a mistake in them: 76 ms of each process that reads CQL text (`raco cql`,
+  the workspace, fhir-api). It is `lazy-require`d (`g:parse-to-datum`), as fhirpath's is; the two
+  bundled FHIRHelpers parse without it. Found measuring what precompiling the bundled FHIRHelpers
+  would save (parse 11 ms + translation, about 25 ms a process): that was not built — a second
+  kept form and its staleness rules for less than the grammar cost.
