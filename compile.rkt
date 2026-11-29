@@ -21,6 +21,7 @@
          racket/match racket/list racket/string
          "parser/ast.rkt"
          "elm/ast.rkt"
+         "resolver.rkt"
          "model/modelinfo.rkt"
          (only-in "interp/temporal.rkt" days-in-month)
          (only-in "mapping.rkt" parse-mapping map-call map-path map-field map-field? map-field-name map-filter)
@@ -48,8 +49,7 @@
 
 ;; current-library-resolver : (parameter (symbol (or string #f) -> (or cql-library #f)))
 ;; finds an included library's source AST by name and version; #f = unknown (references into it still
-;; compile, untyped)
-(define current-library-resolver (make-parameter (lambda (name version) #f)))
+;; compile, untyped). Defined in resolver.rkt (the runner names it without loading this module).
 
 ;; ---- library context -------------------------------------------------------
 ;; An lctx is everything one library declares, by name:

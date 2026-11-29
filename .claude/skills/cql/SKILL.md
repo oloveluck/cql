@@ -56,7 +56,9 @@ bundled FHIRHelpers:
 Without `#:define` it answers every define as a hash; with a name the library lacks, an error naming
 the nearest. `#:now` (or `raco cql … --now 2026-01-01`, a date or a DateTime) fixes `Now()`/`Today()`/`AgeInYears()`.
 It also provides `elm` and `elm-json`. Compiling the module (`raco make`) translates every define: an
-unknown identifier or function fails the build at its line. A value prints as CQL writes it with
+unknown identifier or function fails the build at its line. The built module keeps the translation (its
+own and its includes'), so loading it translates nothing; `raco make` rebuilds it when the file or an
+included file changes. A value prints as CQL writes it with
 `render` from `cql/value` (`render : CqlValue -> string`: `true` is the string `"true"`, a FHIR value its
 JSON text; compare with `"true"`, or test the value itself, `(eq? v #t)`). For control over everything (parameters, timezone, one
 define at a time), use `cql/run`:

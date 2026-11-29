@@ -154,7 +154,9 @@ and `(evaluate resources #:parameters h #:valuesets vss #:now t #:define name)`:
 value table for one patient's resources, or with `#:define` that one define's value (a name the
 library does not define is an error naming the nearest). `#:now` (a date, `"2026-01-01"`, or a DateTime string) fixes the
 clock, as `--now` does (`#:now #f`, the default, reads the clock); `cql/value`'s `current-evaluation-time` parameter does it for any call.
-Nothing runs when it is required. The file is the library after one line — `#lang cql`, then
+Nothing runs when it is required. A built module (`raco make`) keeps its translation and those of the
+libraries it includes: loading it translates nothing, and `raco make` builds it again when the file
+or an included file changes — so build after editing an included library. The file is the library after one line — `#lang cql`, then
 `library Screening version '1.0'`, `using FHIR version '4.0.1'`, … — and another module says
 `(require "screening.cql")` and calls `(evaluate resources)`.
 Without the `#lang cql` line, requiring the file fails with `default-load-handler: expected a

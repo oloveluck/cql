@@ -660,3 +660,35 @@ operators, `if`/`case`. Layers:
     reference refuses it — a model's conversions go from its types to System's, not back.
     `render` prints such an instance as its selector writes it (it was a Racket struct).
     guide.md's common problems have both; `tests/instance-test.rkt`.
+
+- **A built module runs from the translation its build made** (2026-11-29; the main repo's CLAUDE.md,
+  "Modules that keep what their build computed"). A `#lang cql` module was translated three times:
+  by the reader (to check it, the result thrown away), when the module was loaded, and again at its
+  first `evaluate` (run.rkt translated from the AST, not from the module's `elm`). Now once, when it
+  is built:
+  - **lang/reader.rkt** emits `(cql-library-form ast text elm ((name version elm) …) (file …))`: the
+    library's translation, the translation of every library its includes reach (run.rkt
+    `library-translation`: each (name, version) asked for once, translated as a run translates it —
+    `compile-library/partial`), and the files those were read from (`library-file`: beside the
+    file, else bundled).
+  - **base.rkt** keeps the translations as literals in the compiled module (`shared-translation`:
+    equal translations are one object in a process, so two modules that each keep FHIRHelpers run
+    one copy), registers the files with the compilation manager (`register-external-file`, at
+    expansion: `raco make` rebuilds the module when an included file changes — its `.dep` lists them),
+    and `evaluate` is `evaluate-translated`. The module no longer requires the translator.
+  - **run.rkt** is linking apart from translating: `link` (an ELM library and what answers each of
+    its includes -> the runtime library; the includes are read from the ELM's own `includes`),
+    under `load-runtime-library` (from text: `translator`, the old `compile1`) and
+    `link-runtime-library` (from kept translations). The parser and the translator are loaded when
+    a text is first read or translated (`lazy-require`; `current-library-resolver` lives in
+    resolver.rkt so the runner names it without them).
+  `tests/kept-translation-test.rkt`: every definition of the four eCQMs over the 76 patients, from
+  text and from kept translations (written out and read back): 2,051, 0 differ; a built module
+  loads with neither `cql/compile` nor `cql/parser/parse` declared, names its included files as
+  dependencies, and is built again when one changes. Measured (one machine, best of 5, whole
+  process): a program that only runs a small library 474 -> 302 ms; a measure library with eight
+  included libraries loads in 8 ms (130-150) and its first `evaluate` takes 36 ms (51); its
+  compiled file is 138 KB (49). Staleness is Racket's own: a program run over compiled files without
+  `raco make` runs what was last built (consistently: the module holds its includes' translations
+  too). Not done: the bundled FHIRHelpers is still parsed and translated in every process that
+  runs CQL from TEXT (the workspace, `raco cql`, fhir-api: about 30 ms).

@@ -24,7 +24,8 @@
 (require racket/contract racket/list racket/string racket/file racket/match json
          (only-in cql/parser/parse parse-cql parse-cql-expr)
          (only-in cql/parser/ast cql-library-defs cql-def? cql-def-name)
-         (only-in cql/compile compile-expr)
+         (only-in cql/compile compile-expr compile-library/diagnostics current-library-resolver)
+         (only-in racket/fasl s-exp->fasl fasl->s-exp)
          (only-in cql/interp eval-elm make-ienv)
          (only-in cql/error cql-error? cql-error-string)
          (only-in cql/value current-evaluation-offset)
@@ -36,7 +37,9 @@
                        ;; measure-corpus-definitions : root -> (listof (cons case (hash define -> Outcome)))
                        ;; every definition of each case's measure library evaluated over the case's data;
                        ;; an Outcome is (list 'value v) or (list 'error message) — the evaluator differential
-                       [measure-corpus-definitions (-> path-string? (listof pair?))]))
+                       ;; #:kept? — each library run from a translation KEPT as a built `#lang cql`
+                       ;; module keeps it (translated once, written out and read back), not from its text
+                       [measure-corpus-definitions (->* (path-string?) (#:kept? boolean?) (listof pair?))]))
 
 (struct case-result (measure case expected actual error) #:transparent)
 
@@ -77,8 +80,8 @@
         (case-result m case-name expected #f actual-or-error)
         (case-result m case-name expected actual-or-error #f))))
 
-(define (measure-corpus-definitions root)
-  (for/list ([c (in-list (corpus-cases root))])
+(define (measure-corpus-definitions root #:kept? [kept? #f])
+  (for/list ([c (in-list (corpus-cases root #:kept? kept?))])
     (match-define (list m case-name _expected rl-thunk _measure) c)
     (define rl (rl-thunk))
     (define lib (corpus-library root m))
@@ -96,8 +99,21 @@
 
 ;; corpus-cases : root -> (listof (list measure case expected (-> rlib) measure-json))   each case,
 ;; with a thunk that loads its runtime library (under the current evaluator)
-(define (corpus-cases root)
+(define (corpus-cases root #:kept? [kept? #f])
   (define res (caching-resolver (lambda (n _v) (corpus-library root n))))   ; each library read and parsed once
+  ;; kept : cql-library -> (values elm-library (listof Included))   what the `#lang cql` reader keeps
+  ;; for the library (its translation and its includes'), through the bytes a compiled file holds
+  (define kepts (make-hasheq))
+  (define (kept lib)
+    (define k (hash-ref! kepts lib
+                         (lambda ()
+                           (define dir (build-path root "cql"))
+                           (define-values (elm _errors _warnings)
+                             (parameterize ([current-library-resolver (directory-resolver dir)])
+                               (compile-library/diagnostics lib)))
+                           (define-values (includeds _files) (library-translation lib dir))
+                           (fasl->s-exp (s-exp->fasl (cons elm includeds))))))
+    (values (car k) (cdr k)))
   (define tx (valuesets->terminology (read-json-files (build-path root "valueset"))))
   (for*/list ([mfile (in-list (sort (map path->string (directory-list (build-path root "measure"))) string<?))]
               [m (in-value (path->string (path-replace-extension mfile #"")))]
@@ -110,9 +126,13 @@
     (define expected (if mr (expected-from-report mr) (expected-from-name c)))
     (define year (or (and mr (string->number (substring (hash-ref (hash-ref mr 'period) 'start) 0 4)))
                      (hash-ref fallback-years m #f)))
+    (define parameters (if year (hash "Measurement Period" (measurement-period year)) (hash)))
     (define (rl)
-      (load-runtime-library lib #:resolver res
-                            #:data (resources->data (read-json-files dir) #:patient-context? #f)
-                            #:valuesets tx #:offset evaluation-offset
-                            #:parameters (if year (hash "Measurement Period" (measurement-period year)) (hash))))
+      (define data (resources->data (read-json-files dir) #:patient-context? #f))
+      (cond
+        [kept? (define-values (elm includeds) (kept lib))
+               (link-runtime-library elm includeds #:data data #:valuesets tx #:offset evaluation-offset
+                                     #:parameters parameters)]
+        [else (load-runtime-library lib #:resolver res #:data data #:valuesets tx #:offset evaluation-offset
+                                    #:parameters parameters)]))
     (list m c expected rl measure)))

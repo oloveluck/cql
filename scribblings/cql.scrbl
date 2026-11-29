@@ -181,8 +181,11 @@ the form (text for a person, JSON or a FHIR OperationOutcome for a program). The
 @subsection[#:tag "module"]{As a module, from Racket}
 
 A CQL file whose first line is @tt{#lang cql} is a Racket module, so a program can require it and
-call it. The library is checked when the program is built: a mistake in the CQL stops the build, at
-its line.
+call it. The library is checked and translated when the program is built: a mistake in the CQL
+stops the build, at its line, and the built module keeps the translation, so loading it translates
+nothing. @tt{raco make} builds it again when the file or a library it includes changes; a program
+run without building first (@tt{racket main.rkt} over stale compiled files) runs what was last built,
+as for any Racket module.
 
 @racketblock[
 (require json (only-in "adults.cql" evaluate))
@@ -394,7 +397,8 @@ The repository's @tt{TESTING.md} names every case that differs and why.
 
 Provides @racket[library] (the CQL AST), @racket[elm] (the ELM AST), @racket[elm-json],
 @racket[(evaluate resources #:parameters h #:valuesets vss)] and @racket[(results)]. Nothing runs when
-the module is required.
+the module is required, and nothing is translated: the module holds the translations its build made
+(its own and its included libraries').
 
 @subsection[#:style 'unnumbered]{@tt{cql/parser/parse}}
 @defmodule[cql/parser/parse]
