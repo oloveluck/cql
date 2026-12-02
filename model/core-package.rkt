@@ -43,7 +43,8 @@
 (require racket/contract racket/list racket/string racket/match racket/pretty
          (only-in "modelinfo.rkt" search-path->paths)
          (only-in fhir/package read-package)
-         (only-in fhir/spec-package spec-package-path))
+         (only-in fhir/spec-package spec-package-path)
+         (only-in fhir/release release-named release-core))
 
 (provide
  (contract-out
@@ -60,9 +61,7 @@
 (define sd-prefix "http://hl7.org/fhir/StructureDefinition/")
 
 (define (core-package-of version)
-  (spec-package-path (cond [(regexp-match? #rx"^4[.]" version) "hl7.fhir.r4.core.tgz"]
-                           [(regexp-match? #rx"^6[.]" version) "hl7.fhir.r6.core.tgz"]
-                           [else "hl7.fhir.r5.core.tgz"])
+  (spec-package-path (release-core (release-named version #:who 'cql))
                      #:optional? #t))
 
 ;; ---- the package --------------------------------------------------------------------------------

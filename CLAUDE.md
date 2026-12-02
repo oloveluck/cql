@@ -794,3 +794,12 @@ operators, `if`/`case`. Layers:
     model), measures (none are published for these versions). The engine, the 4.0.1 model and
     every corpus are untouched: TCK 1820/1823, ELM 786/803, QI-Core 1932/2144 and 188/190, QDM
     559/723, eCQM 71/76; suite 981 -> 1,006 tests.
+
+
+- **A measure over a store, in every version** (2026-12-02; the main repo's CLAUDE.md, "Every
+  version from every route"). `measure.rkt`'s `include-resolver` finds a shipped library (FHIRHelpers
+  of each version) when the data source holds none, as every other route does: a measure evaluated
+  from `raco fhir-server evaluate-measure` failed with "library FHIRHelpers not found". Its report
+  writes the score where the release in force has it (`score-key`: R4's `measureScore`, from R5 on
+  the choice `measureScoreQuantity`): it was R4's shape under every version. `workspace.rkt`'s
+  `fhir-model-version` and `model/core-package.rkt`'s core package come from `fhir/release`.

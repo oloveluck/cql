@@ -20,6 +20,7 @@
 (require racket/contract racket/list racket/string racket/match net/base64
          fhir/operation fhir/data-source
          (only-in fhir/registry registered-resources)
+         (only-in fhir/release release-in-force release-name)
          (only-in fhir/r4/operations evaluate-measure-definition)
          (only-in fhir/package read-package)
          (only-in fhir/sd/sd-index sd-context)
@@ -74,11 +75,12 @@
                   (findf (lambda (l) (equal? (hash-ref l 'name #f) k)) libs)
                   (findf (lambda (l) (equal? (hash-ref l 'name #f) last-seg)) libs)))
   (and hit (parse-library hit)))
-;; include resolver: the Library named like the CQL library (version preferred)
+;; include resolver: the Library named like the CQL library (version preferred); with none, a
+;; library the engine ships (FHIRHelpers for each FHIR version), as every other route finds it
 (define (include-resolver name version)
   (define libs (filter (lambda (l) (equal? (hash-ref l 'name #f) (symbol->string name))) (libraries)))
   (define hit (or (findf (lambda (l) (equal? (hash-ref l 'version #f) version)) libs) (and (pair? libs) (car libs))))
-  (and hit (parse-library hit)))
+  (or (and hit (parse-library hit)) (bundled-library name version)))
 
 
 ;; ---- terminology ----------------------------------------------------------------------------
@@ -178,7 +180,7 @@
     (define base (for/fold ([h (hasheq 'population pops)]) ([k (in-list '(id code))] #:when (hash-has-key? g k))
                    (hash-set h k (hash-ref g k))))
     (if (and (not subject) (> denom 0))
-        (hash-set base 'measureScore (hasheq 'value (exact->inexact (/ (c "numerator") denom))))
+        (hash-set base (score-key) (hasheq 'value (exact->inexact (/ (c "numerator") denom))))
         base))
   (define base (hasheq 'resourceType "MeasureReport" 'status "complete"
                        'type (if subject "individual" "summary")
@@ -186,6 +188,13 @@
                        'period (hasheq 'start start 'end end)
                        'group (for/list ([g (in-list (hash-ref measure 'group '()))] [c (in-list counts)]) (report-group g c))))
   (if subject (hash-set base 'subject (hasheq 'reference (if (regexp-match? #rx"/" subject) subject (string-append "Patient/" subject)))) base))
+
+;; score-key : -> symbol   where a group's score goes in the FHIR release whose types this process
+;; reads by: R4's `measureScore` is a Quantity; from R5 on it is a choice, and a Quantity is
+;; `measureScoreQuantity`. With no types loaded, R4's (the operation is R4's definition).
+(define (score-key)
+  (define r (release-in-force))
+  (if (and r (not (equal? (release-name r) "R4"))) 'measureScoreQuantity 'measureScore))
 
 ;; ---- the operation --------------------------------------------------------------------------
 ;; the Measure: piped (instance level), or `measure` = url or id from the data source

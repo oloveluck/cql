@@ -26,6 +26,7 @@
 (require racket/contract racket/list racket/string racket/match racket/runtime-path racket/file racket/promise
          net/base64 json
          fhir/lang/workspace
+         (only-in fhir/release release-of release-version)
          (only-in fhir/diagnostic diagnostic loc exn:fail:diagnostic exn:fail:diagnostic? exn:fail:diagnostic-diagnostic diagnostic-message)
          (only-in fhir/suggest closest-names)
          (only-in fhir/data-source current-data-source data-source-all data-source-search)
@@ -113,7 +114,7 @@
 ;; workspace's data: 4.0.1 (the reference translator's model), or the model made from the core
 ;; package of the workspace's release (model/core-package.rkt)
 (define (fhir-model-version ws)
-  (case (and ws (workspace-release ws)) [("R5") "5.0.0"] [("R6") "6.0.0-ballot4"] [else "4.0.1"]))
+  (if ws (release-version (release-of (workspace-release ws))) "4.0.1"))
 ;; model-of-workspace? : workspace|#f version|#f -> boolean   is a `using FHIR` of this version a
 ;; library over the workspace's data? (a `using` that states none means 4.0.1)
 (define (model-of-workspace? ws version)
