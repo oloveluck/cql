@@ -272,6 +272,13 @@ its code. A library's @tt{using} line picks the model. These come installed:
 @itemlist[
 @item{@bold{FHIR 4.0.1}, the ModelInfo the reference translator ships. Include FHIRHelpers for the
 implicit conversions between FHIR elements and CQL's types.}
+@item{@bold{FHIR 5.0.0} and @bold{FHIR 6.0.0-ballot4} (R5, and the fourth ballot of R6):
+@tt{using FHIR version '6.0.0-ballot4'} with @tt{include FHIRHelpers version '6.0.0-ballot4'}. The
+reference translator ships no FHIR model for these versions, so each is made here from the
+version's core package, by the rules the 4.0.1 ModelInfo follows; made from the R4 package the same
+way, the model is the reference's class for class (@filepath{tests/core-model-test.rkt}). A library
+reads the version's own elements: a medication is @tt{M.medication.concept} where R4 wrote
+@tt{M.medication as CodeableConcept}. A @tt{using FHIR} that states no version means 4.0.1.}
 @item{@bold{QI-Core} 4.1.1, 5.0.0, 6.0.0 and @bold{US Core} 3.1.1, 6.1.0: views over FHIR. A library
 is typed by their profiles and its ELM reads FHIR, as the reference translator writes it: a retrieve
 names the FHIR class with the profile as its template; each element with a mapping in the ModelInfo
@@ -322,7 +329,10 @@ and @tt{.claude/skills/cql} is the same workflow for an agent using the command 
 @section{Limits}
 
 @itemlist[
-@item{@bold{FHIR version.} The FHIR model installed is 4.0.1 (R4). There is none for R5.}
+@item{@bold{FHIR versions.} The FHIR models installed are 4.0.1 (R4), 5.0.0 (R5) and 6.0.0-ballot4
+(R6's ballot). Only 4.0.1 is the reference translator's: the ELM written for the other two cannot be
+compared with a reference translator's, because none has a model for them, and no published
+measures are written for them. QI-Core and US Core read FHIR 4.0.1.}
 @item{@bold{What a retrieve filters by.} The record's type and its code. A date range written inside
 a retrieve is not applied (write it as a @tt{where}), and naming a profile in a retrieve does not
 filter out records that do not conform to it.}

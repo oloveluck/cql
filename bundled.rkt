@@ -79,7 +79,8 @@
 
 ;; the shipped libraries, by file stem ("FHIRHelpers", "FHIRHelpers-4.4.000")
 (define shipped
-  (for/hash ([k (in-list (translated-libraries "FHIRHelpers.cql" "FHIRHelpers-4.4.000.cql"))])
+  (for/hash ([k (in-list (translated-libraries "FHIRHelpers.cql" "FHIRHelpers-4.4.000.cql"
+                                               "FHIRHelpers-5.0.0.cql" "FHIRHelpers-6.0.0-ballot4.cql"))])
     (values (car k) (forms (delay (fasl->s-exp (cadr k))) (delay (fasl->s-exp (caddr k)))))))
 
 ;; stem-of : name version|#f -> string|#f   the stem of the file that answers the include

@@ -177,6 +177,14 @@ set in `workspace.yaml` or on the run.
 `using` names the model. Installed:
 - **FHIR 4.0.1.** Include FHIRHelpers: it supplies the conversions between FHIR elements and CQL's
   own types (`O.status = 'final'` compares a FHIR code with a String through it).
+- **FHIR 5.0.0** and **6.0.0-ballot4** (R5, and R6's fourth ballot): `using FHIR version '5.0.0'`
+  with `include FHIRHelpers version '5.0.0'`, likewise `'6.0.0-ballot4'`. The reference translator
+  ships a FHIR model for 4.0.1 alone; these two are made here from each version's core package, by
+  the rules the 4.0.1 model follows, so their ELM has no reference translator to be held to. A
+  library reads the version's own elements: a medication is `M.medication.concept` (R4's
+  `M.medication as CodeableConcept`), and `[MedicationRequest: "Opioids"]` filters by it. A
+  `using FHIR` that states no version means 4.0.1. In a workspace, a library names the FHIR
+  version the workspace's data is.
 - **QI-Core** 4.1.1, 5.0.0, 6.0.0 and **US Core** 3.1.1, 6.1.0, which are views over FHIR. A library
   names their profiles, and its ELM reads FHIR, as the reference translator writes it: each profile
   element reads through its mapping (`C.verificationStatus` becomes

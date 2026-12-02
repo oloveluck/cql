@@ -36,7 +36,8 @@ example, the data models, and the common problems (that guide is what fhir-mcp s
    logic (three-valued `and`/`or`) or a choice element (guide.md, "Common problems").
 
 Flags: `--libraries <dir>` holds included libraries as `<Name>.cql` (default: beside the file; then
-the bundled FHIRHelpers 4.0.1 and 4.4.000). `--valuesets <dir>` holds value sets: FHIR ValueSets
+the bundled FHIRHelpers: 4.0.1, 4.4.000, and 5.0.0 and 6.0.0-ballot4 for libraries `using FHIR` of
+those versions — guide.md, "Data models"). `--valuesets <dir>` holds value sets: FHIR ValueSets
 with an `expansion` (or enumerated `compose` concepts), or cqm-models value set arrays. An
 unavailable value set is an error, never false. `--parameter` takes a CQL expression; repeat it.
 

@@ -105,6 +105,9 @@
   [model-context-type  (-> model? string? (or/c string? #f))]
   [model-context       (-> model? string? (or/c context-info? #f))]
   [model-relationships (-> model? string? string? (listof string?))]
+  ;; search-path->paths : FHIRPath-ish path -> (listof dotted-path)   the element paths a search
+  ;; parameter's expression walks, its filters and functions left out
+  [search-path->paths (-> string? (listof string?))]
   [model-resolve-type  (-> model? string? (or/c string? #f))]
   [find-profile-class  (-> string? (or/c (cons/c model? string?) #f))]))
 
@@ -185,11 +188,15 @@
     (set! shipped-loaded? #t)
     (for ([e (in-list (call-with-input-file (build-path shipped-dir "models.rktd") read))])
       (match e
-        [(list name version url file rep)
+        [(list name version url file rep flags ...)
          (define p (delay (load-model (build-path shipped-dir file) #:representation (and rep (build-path shipped-dir rep)))))
          (hash-set! registry (cons name version) p)
+         (when (memq 'default flags) (hash-set! default-versions name version))
          (hash-update! shipped-urls url (lambda (ps) (append ps (list p))) '())]))))
 (define shipped-urls (make-hash))   ; url -> (listof promise), the shipped models with that url
+;; name -> version   the version a `using` without one means, where models.rktd says (FHIR: 4.0.1,
+;; though newer FHIR models are shipped); a name with no entry means its newest version
+(define default-versions (make-hash))
 
 (define current-model-providers (make-parameter '()))
 (define current-model-directories
@@ -223,9 +230,10 @@
   (load-shipped!)
   (define (newest ms) (and (pair? ms) (argmax* ms)))
   (define (argmax* ms) (for/fold ([best (car ms)]) ([m (in-list (cdr ms))]) (if (version<? (model-version best) (model-version m)) m best)))
-  (or (if version
-          (let ([e (hash-ref registry (cons name version) #f)]) (and e (entry-model e)))
-          (newest (for/list ([(k e) (in-hash registry)] #:when (equal? (car k) name)) (entry-model e))))
+  (or (cond [version (let ([e (hash-ref registry (cons name version) #f)]) (and e (entry-model e)))]
+            [(hash-ref default-versions name #f)
+             => (lambda (v) (entry-model (hash-ref registry (cons name v))))]
+            [else (newest (for/list ([(k e) (in-hash registry)] #:when (equal? (car k) name)) (entry-model e)))])
       (for/or ([p (in-list (current-model-providers))]) (p name version))
       (newest (filter (lambda (m) (and (equal? (model-name m) name) (or (not version) (equal? (model-version m) version))))
                       (directory-models)))))

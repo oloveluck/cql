@@ -9,4 +9,11 @@ FHIRHelpers-4.4.000.cql — FHIRHelpers 4.4.000, which the QI-Core 2024 eCQMs in
 cqframework/ecqm-content-qicore-2024 (input/cql/FHIRHelpers.cql at commit b982bfa, the same file as
 tests/vendor/qicore-2024/elm-corpus/ecqm-content-qicore-2024/FHIRHelpers.cql). FHIRHelpers is
 cqframework's (Apache-2.0); the repository is CC0. Reproduced unmodified. A library including
-FHIRHelpers version '4.4.000' gets this file; any other version gets FHIRHelpers.cql.
+FHIRHelpers version '4.4.000' gets this file; a version with no file of its own gets FHIRHelpers.cql.
+
+FHIRHelpers-5.0.0.cql, FHIRHelpers-6.0.0-ballot4.cql — FHIRHelpers for the FHIR models made here
+for R5 and the R6 ballot (model/SOURCE.txt). cqframework publishes none for these versions. Each
+is FHIRHelpers 4.0.1 (above, Apache-2.0) with its `using` changed, a conversion for every primitive
+type of the version (integer64: ToLong), and without the ToString overloads 4.0.1 has for the
+classes its model makes of required value sets, which these models do not make. MODIFIED, as said
+in each file's header.

@@ -223,8 +223,8 @@ operators, `if`/`case`. Layers:
 - **Not implemented** (the manual's Limits say the user-facing ones): ELM as XML; a retrieve's date
   range and profile conformance (only type and code filter); `collapse … per` applies no `per`; a code
   element followed through a reference (`[MedicationRequest: "VS"]` for a `medicationReference` — the
-  2026-11-13 pass, below); FHIR Measures beyond patient-based proportion scoring; FHIR versions other
-  than 4.0.1. (This list once named retrieves, queries, terminology membership and canonical temporal
+  2026-11-13 pass, below); FHIR Measures beyond patient-based proportion scoring. (FHIR versions other
+  than 4.0.1 were on this list until 2026-12-02: "FHIR R5 and R6", at the end.) (This list once named retrieves, queries, terminology membership and canonical temporal
   literals as deferred: all four are implemented — a `@`-literal has been a Date/DateTime/Time
   constructor node since the HL7 suite work.)
 - **Measures as an operation** (`measure.rkt`): `evaluate-measure` runs a Measure over
@@ -749,3 +749,48 @@ operators, `if`/`case`. Layers:
   Measured, to size it: a call of `FHIRHelpers.ToString` costs about 2 µs over the comparison
   it serves (4.9 against 2.8 µs for `Patient.gender = 'female'`), `ToConcept` about 8 µs a
   record. Not built. Suite 950 -> 981 tests; every floor where it was.
+
+- **FHIR R5 and R6: models made from the core packages** (2026-12-02; the owner: "Can I get FHIR r6
+  to work with mapping language cql and the agent workspace?"). The reference translator ships a
+  FHIR ModelInfo for 4.0.1 and none later (asked of cqframework's repository that day: no 5.0.0 or
+  6.0.0 document), so there is nothing to vendor. A FHIR ModelInfo is itself generated from a
+  release's StructureDefinitions, and `model/core-package.rkt` (`core-package->form`) does that for
+  any release, by the rules the 4.0.1 document shows: a class per type (a backbone element a class
+  named by its path, a `contentReference` the class it names), element types (a choice, a list, a
+  Quantity profiled SimpleQuantity), a primitive's `value` as its System type, retrievability,
+  the Patient/Practitioner/Encounter/Device/RelatedPerson compartments from the package's
+  CompartmentDefinitions (each parameter as the element paths its SearchParameter walks), the
+  FHIRHelpers conversions. Two things are not in a core package: the primary code paths (taken from
+  the 4.0.1 document for a class of the same name while its element is still there, through
+  `.concept` where the element became a CodeableReference — `MedicationRequest`: `medication.concept`
+  —; `code` or `type` for a new class that has one holding codes) and the reference's classes for
+  required value sets (`FHIR.AdministrativeGender`, 247 of them), which are NOT made: such an
+  element is `FHIR.code`. That is the one stated departure.
+  - **The generator's oracle** (`tests/core-model-test.rkt`): made from the R4 core package, the
+    model is the reference's 4.0.1 document — the same 684 classes, and for each the same base,
+    identifier, primary code path, retrievability and elements in order (value-set classes read as
+    `code`); the same conversions plus one for each primitive that narrows another; the same
+    compartment paths but for eleven classes, each the reference's own slip (nine: a fragment of a
+    FHIRPath filter as the key, `where(resolve() is Patient)`; two: one path of a parameter's
+    four). First measured 624 of 684 classes the same; the differences were this generator's
+    (the code-path fallback applied to classes 4.0.1 gives none, `Extension.url` as text, the
+    compartment key) and were fixed against the document.
+  - **Shipped**: `model/fhir-5.0.0.rktd` (863 classes), `model/fhir-6.0.0-ballot4.rktd` (710), listed
+    in `models.rktd` with FHIR's one representation; `libraries/FHIRHelpers-5.0.0.cql` and
+    `-6.0.0-ballot4.cql` (4.0.1's, its `using` changed, a conversion per primitive — integer64 is
+    `ToLong` —, without the value-set ToString overloads; translated when the engine is built, as
+    every shipped library). The test holds each shipped file to what the generator makes from the
+    installed core package.
+  - **`using FHIR` with no version still means 4.0.1** (`models.rktd`'s `default` flag,
+    `default-versions` in modelinfo.rkt): the registry answered the newest version of a name, which
+    would now be the ballot. A mapping model's target, found by url, is still 4.0.1 (listed first).
+  - **The workspace** (`workspace.rkt` `fhir-model-version`, `model-of-workspace?`): a workspace's
+    data is read by the model of its release (R4: 4.0.1, R5: 5.0.0, R6: 6.0.0-ballot4); an ad-hoc
+    query is wrapped with that `using` and that FHIRHelpers; a library over another FHIR version
+    is told at its `using` line which one reads the workspace (it used to say CQL runs against
+    4.0.1 only, for every R5 workspace).
+  - `modelinfo.rkt` exports `search-path->paths` (the generator states compartment paths with it).
+  - What is NOT held: the ELM of an R5 or R6 library against a reference translator's (none has a
+    model), measures (none are published for these versions). The engine, the 4.0.1 model and
+    every corpus are untouched: TCK 1820/1823, ELM 786/803, QI-Core 1932/2144 and 188/190, QDM
+    559/723, eCQM 71/76; suite 981 -> 1,006 tests.

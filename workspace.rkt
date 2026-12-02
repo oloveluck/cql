@@ -99,13 +99,25 @@
 ;; ---- libraries ----------------------------------------------------------------------------------
 ;; query-text : text -> text   an expression, not a library, wrapped as one: its value is "Query"
 (define (library-text? text) (regexp-match? #px"^\\s*(?:(?://[^\n]*\n|/\\*.*?\\*/)\\s*)*library\\b" text))
-;; The wrapper includes FHIRHelpers and every library of the workspace over FHIR 4.0.1, each called
-;; by its own name, so a query reads a library's defines as `Diabetes."Latest Value"`.
+;; The wrapper includes FHIRHelpers and every library of the workspace over the workspace's FHIR
+;; model, each called by its own name, so a query reads a library's defines as
+;; `Diabetes."Latest Value"`.
 (define (as-library text [ws #f])
+  (define v (fhir-model-version ws))
   (if (library-text? text) text
-      (string-append "library Query\nusing FHIR version '4.0.1'\ninclude FHIRHelpers version '4.0.1' called FHIRHelpers\n"
+      (string-append (format "library Query\nusing FHIR version '~a'\ninclude FHIRHelpers version '~a' called FHIRHelpers\n" v v)
                      (apply string-append (map (lambda (i) (string-append i "\n")) (query-includes ws)))
                      "context Patient\ndefine \"Query\":\n" text "\n")))
+
+;; fhir-model-version : workspace|#f -> string   the version of CQL's FHIR model that reads the
+;; workspace's data: 4.0.1 (the reference translator's model), or the model made from the core
+;; package of the workspace's release (model/core-package.rkt)
+(define (fhir-model-version ws)
+  (case (and ws (workspace-release ws)) [("R5") "5.0.0"] [("R6") "6.0.0-ballot4"] [else "4.0.1"]))
+;; model-of-workspace? : workspace|#f version|#f -> boolean   is a `using FHIR` of this version a
+;; library over the workspace's data? (a `using` that states none means 4.0.1)
+(define (model-of-workspace? ws version)
+  (equal? (or version "4.0.1") (fhir-model-version ws)))
 
 ;; query-includes : workspace|#f -> (listof string)   an include per workspace library a query can use
 (define (query-includes ws)
@@ -114,7 +126,7 @@
                  #:when (regexp-match? #px"^[A-Za-z_][A-Za-z0-9_]*$" name)
                  #:unless (member name '("Query" "FHIRHelpers"))
                  #:when (for/and ([u (in-list (cql-library-defs lib))] #:when (cql-using? u))
-                          (or (not (equal? (format "~a" (cql-using-model u)) "FHIR")) (member (cql-using-version u) '(#f "4.0.1"))))
+                          (or (not (equal? (format "~a" (cql-using-model u)) "FHIR")) (model-of-workspace? ws (cql-using-version u))))
                  #:when (for/or ([u (in-list (cql-library-defs lib))]) (cql-using? u)))
         (define v (cql-library-version lib))
         (format "include ~a~a called ~a" name (if v (format " version '~a'" v) "") name))))
@@ -186,18 +198,20 @@
   (caching-resolver
    (lambda (name version)
      (define n (format "~a" name))
-     ;; last, a library shipped in libraries/ (run.rkt's bundled-library: FHIRHelpers 4.0.1 and 4.4.000)
+     ;; last, a library shipped in libraries/ (run.rkt's bundled-library: FHIRHelpers for each FHIR model)
      (or (hash-ref own n #f) (from-resources n) (bundled-library n version)))))
 
-;; version-diagnostics : workspace library text path -> diagnostics   CQL's FHIR model here is 4.0.1
+;; version-diagnostics : workspace library text path -> diagnostics   a library over FHIR names
+;; the FHIR model that reads the workspace's data
 (define (version-diagnostics ws lib text path)
   (for/list ([u (in-list (cql-library-defs lib))]
              #:when (and (cql-using? u) (equal? (format "~a" (cql-using-model u)) "FHIR"))
-             #:unless (and (workspace-r4? ws) (member (cql-using-version u) '(#f "4.0.1"))))
+             #:unless (model-of-workspace? ws (cql-using-version u)))
     (define line (line-matching text #px"^\\s*using\\s+FHIR"))
     (diagnostic 'cql 'compile 'error
-                (format "CQL runs against the FHIR 4.0.1 model here; this library uses FHIR ~a and the workspace is FHIR ~a"
-                        (or (cql-using-version u) "(no version)") (ws-config-fhir-version (workspace-config ws)))
+                (format "the workspace is FHIR ~a, which CQL reads with `using FHIR version '~a'`; this library uses FHIR ~a"
+                        (ws-config-fhir-version (workspace-config ws)) (fhir-model-version ws)
+                        (or (cql-using-version u) "with no version (4.0.1)"))
                 (loc (path-string path) line (and line 1) #f #f))))
 
 ;; line-matching : text regexp -> 1-based line|#f
@@ -676,9 +690,17 @@
     (define all (explain ws (build-path dir "Gap.cql") main "a" (hasheq)))
     (check-equal? (length (hash-ref all 'defines)) 3)
     (check-exn #rx"no Patient/zz" (lambda () (explain ws (build-path dir "Gap.cql") main "zz" (hasheq)))))
-  ;; an R5 workspace: the model here is 4.0.1, said at the `using` line
+  ;; an R5 workspace is read by the FHIR 5.0.0 model: a library over 4.0.1 is told so at its `using`
   (define ws5 (workspace dir (struct-copy ws-config (workspace-config ws) [fhir-version "5.0.0"])))
   (define-values (_r5 ds5) (artifacts ws5 (list (cons (build-path dir "Common.cql") common))))
-  (check-regexp-match #rx"workspace is FHIR 5.0.0" (diagnostic-message (car ds5)))
+  (check-regexp-match #rx"workspace is FHIR 5.0.0, which CQL reads with `using FHIR version '5.0.0'`; this library uses FHIR 4.0.1"
+                      (diagnostic-message (car ds5)))
+  ;; and one over 5.0.0 (6.0.0-ballot4 in an R6 workspace) is a library of the workspace
+  (for ([version (in-list '("5.0.0" "6.0.0-ballot4"))])
+    (define wsv (workspace dir (struct-copy ws-config (workspace-config ws) [fhir-version version])))
+    (define text (regexp-replace* #rx"4[.]0[.]1" common version))
+    (define-values (_rs ds) (artifacts wsv (list (cons (build-path dir "Common.cql") text))))
+    (check-equal? (map diagnostic-message ds) '() version)
+    (check-regexp-match (regexp (format "using FHIR version '~a'" (regexp-quote version))) (as-library "1 + 1" wsv)))
   (unregister-source! 'test)
   (delete-directory/files dir))

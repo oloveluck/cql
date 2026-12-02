@@ -17,8 +17,8 @@ Tested: true
 Highest HbA1c: 9.4
 ```
 
-It reads FHIR R4 data, QI-Core and US Core, QDM, or a data model you describe, and computes quality
-measures over them.
+It reads FHIR data (R4; R5 and the R6 ballot through models made here), QI-Core and US Core, QDM, or
+a data model you describe, and computes quality measures over them.
 
 ## Install
 

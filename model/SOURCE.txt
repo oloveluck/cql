@@ -25,3 +25,14 @@ models.rktd lists the shipped models and their representations. QI-Core and US C
 models (targetUrl http://hl7.org/fhir): their ELM reads FHIR through each element's target mapping,
 so they have no representation of their own. qdm.representation.rktd is written here: how QDM data
 looks in the cqm-models JSON (Bonnie, Cypress).
+
+fhir-5.0.0.rktd, fhir-6.0.0-ballot4.rktd — FHIR models for R5 and for the fourth ballot of R6. The
+reference translator ships none, so these are NOT derived from a ModelInfo document: core-package.rkt
+makes each from the version's core package (hl7.fhir.r5.core 5.0.0, hl7.fhir.r6.core 6.0.0-ballot4,
+in fhir-spec), by the rules the 4.0.1 document shows, and its header says the one departure (a
+`code` bound to a required value set is `code`, not a class of the value set). Regenerate with
+  racket model/core-package.rkt 5.0.0 model/fhir-5.0.0.rktd
+  racket model/core-package.rkt 6.0.0-ballot4 model/fhir-6.0.0-ballot4.rktd
+tests/core-model-test.rkt holds the generator to the 4.0.1 document (made from the R4 core package,
+the model is that document's class for class) and the two files to what the generator makes.
+Both use fhir-4.0.1.representation.rktd: FHIR JSON is written the same way in every version.

@@ -2,7 +2,12 @@
 ;; model is found by url without loading the others), the ModelForm
 ;; file (gen-modelinfo.rkt from the ModelInfo document beside it) and the representation file, or #f
 ;; for a mapping model, whose ELM reads its target model's data (QI-Core and US Core read FHIR).
-(("FHIR" "4.0.1" "http://hl7.org/fhir" "fhir-4.0.1.rktd" "fhir-4.0.1.representation.rktd")
+;; `default` after an entry: the version a `using` that states none means (FHIR: 4.0.1, the
+;; reference translator's; any other name: its newest). FHIR 5.0.0 and 6.0.0-ballot4 are made here
+;; from those versions' core packages (core-package.rkt); FHIR JSON looks the same in all three.
+(("FHIR" "4.0.1" "http://hl7.org/fhir" "fhir-4.0.1.rktd" "fhir-4.0.1.representation.rktd" default)
+ ("FHIR" "5.0.0" "http://hl7.org/fhir" "fhir-5.0.0.rktd" "fhir-4.0.1.representation.rktd")
+ ("FHIR" "6.0.0-ballot4" "http://hl7.org/fhir" "fhir-6.0.0-ballot4.rktd" "fhir-4.0.1.representation.rktd")
  ("QICore" "4.1.1" "http://hl7.org/fhir/us/qicore" "qicore-4.1.1.rktd" #f)
  ("QICore" "5.0.0" "http://hl7.org/fhir/us/qicore" "qicore-5.0.0.rktd" #f)
  ("QICore" "6.0.0" "http://hl7.org/fhir/us/qicore" "qicore-6.0.0.rktd" #f)
