@@ -143,11 +143,13 @@
   ;; without it every patient re-read every Library from the source, base64-decoded it and re-hashed
   ;; its CQL, for every include
   (define resolver (caching-resolver include-resolver))
+  ;; the library over each patient's data: what does not depend on the patient is worked out once
+  (define link (library-linker lib #:resolver resolver #:valuesets valuesets #:parameters (hash mp-name mp)
+                               #:offset offset))
   (define (populations pid)
     (define cache (make-hash))
     (define (data type) (hash-ref! cache type (lambda () ((data-source-of-patient ds) type pid))))
-    (define rl (load-runtime-library lib #:resolver resolver #:data data
-                                     #:valuesets valuesets #:parameters (hash mp-name mp) #:offset offset))
+    (define rl (link data))
     (with-handlers ([cql-error? (lambda (e) (operation-error "processing" "Patient/~a: ~a" pid (cql-error-string e)))])
       (measure-group-populations measure rl)))
   (define pids (if subject

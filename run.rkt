@@ -46,6 +46,12 @@
   ;; reads a file or a data source and parses it, which otherwise happens for every include of every
   ;; patient. A resolution that raises is not stored.
   [caching-resolver (-> procedure? procedure?)]
+  ;; library-linker : the runtime library of a library over each data given, what does not depend
+  ;; on the data (translations, parameter defaults, value sets' vocabularies) worked out once
+  [library-linker (->* (cql-library?)
+                       (#:resolver procedure? #:valuesets procedure? #:parameters hash?
+                        #:offset (or/c exact-integer? #f))
+                       (-> procedure? rlib?))]
   [load-runtime-library (->* (cql-library?)
                              (#:resolver procedure? #:data procedure? #:valuesets procedure? #:parameters hash?
                               #:offset (or/c exact-integer? #f))
@@ -108,13 +114,23 @@
 (define (load-runtime-library lib #:resolver [resolver (lambda (n v) #f)] #:data [data (lambda (t) '())]
                               #:valuesets [valuesets (lambda (u) #f)] #:parameters [params (hash)]
                               #:offset [offset #f])
+  ((library-linker lib #:resolver resolver #:valuesets valuesets #:parameters params #:offset offset) data))
+
+;; library-linker : cql-library … -> (Data -> rlib)   the runtime library of one library over each
+;; patient's data in turn. What depends only on the library, its includes, the value sets and the
+;; parameters is worked out once — the translations, the parameters' defaults, each value set's
+;; vocabulary — and each call makes a runtime of the data and links the libraries over it. Asked
+;; patient by patient, load-runtime-library did all of it again for every patient (a third of a
+;; population's time).
+(define (library-linker lib #:resolver [resolver (lambda (n v) #f)] #:valuesets [valuesets (lambda (u) #f)]
+                        #:parameters [params (hash)] #:offset [offset #f])
   (define translate (translator resolver))
   ;; an include of a translated library, as the source it resolves to translates
   (define (included i)
     (define name (elm-include-path i))
     (translate (or (resolver (string->symbol name) (elm-include-version i))
                    (error 'cql-run "library ~a not found" name))))
-  (link (translate lib) included (runtime data valuesets offset) params offset))
+  (linker (translate lib) included valuesets params offset))
 
 ;; link-runtime-library : elm-library (listof Included) … -> rlib
 (define (link-runtime-library elm includeds #:data [data (lambda (t) '())] #:valuesets [valuesets (lambda (u) #f)]
@@ -126,13 +142,15 @@
     (or (hash-ref by-request (cons name version) #f)
         (shipped:bundled-elm name version)
         (error 'cql-run "library ~a not found" name)))
-  (link elm included (runtime data valuesets offset) params offset))
+  ((linker elm included valuesets params offset) data))
 
-;; link : elm-library (elm-include -> elm-library) runtime params offset -> rlib
-;; the library's runtime library: each include's alias bound to the runtime library of what answers
-;; it, every translated library made once (by its own name and version).
+;; linker : elm-library (elm-include -> elm-library) valuesets params offset -> (Data -> rlib)
+;; the library's runtime library over each data given: each include's alias bound to the runtime
+;; library of what answers it, every translated library made once a link (by its own name and
+;; version). What answers each include, the parameters and the value sets' vocabularies are found
+;; once for every link.
 ;; offset: the evaluation request's timezone offset in minutes (DateTimes written without one take it)
-(define (link main included rt params offset)
+(define (linker main included valuesets params offset)
   ;; the main library's parameter defaults apply to the libraries it includes, the way a measure
   ;; evaluator passes the evaluation's parameters to every library (an include often declares
   ;; "Measurement Period" without a default)
@@ -143,15 +161,20 @@
                  #:unless (hash-has-key? params (elm-parameter-def-name p)))
         (values (elm-parameter-def-name p) (eval-elm (elm-parameter-def-default p) (make-ienv))))))
   (define all-params (for/fold ([h params]) ([(k v) (in-hash main-defaults)]) (hash-set h k v)))
-  (define memo (make-hash))
-  (define (build elm)
-    (hash-ref! memo (cons (elm-library-id elm) (elm-library-version elm))
-               (lambda ()
-                 (make-rlib elm
-                            (for/hash ([i (in-list (elm-library-includes elm))])
-                              (values (elm-include-local-id i) (build (included i))))
-                            rt all-params))))
-  (build main))
+  (define answers (make-hasheq))                   ; elm-include -> elm-library
+  (define (answer i) (hash-ref! answers i (lambda () (included i))))
+  (define vocabularies (make-hash))                ; shared by every runtime over `valuesets`
+  (lambda (data)
+    (define rt (runtime data valuesets offset #:vocabularies vocabularies))
+    (define memo (make-hash))
+    (define (build elm)
+      (hash-ref! memo (cons (elm-library-id elm) (elm-library-version elm))
+                 (lambda ()
+                   (make-rlib elm
+                              (for/hash ([i (in-list (elm-library-includes elm))])
+                                (values (elm-include-local-id i) (build (answer i))))
+                              rt all-params))))
+    (build main)))
 
 ;; include-closure : resolver -> (cql-library -> (listof cql-library|#f))   what a library's
 ;; translation reads besides its own text: the libraries its includes resolve to, and theirs, depth

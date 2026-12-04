@@ -267,8 +267,13 @@
                  (cons m (class-info-name ci))))))
 
 ;; model-required-models : model -> (listof model)   the models it builds on, found in the registry
+;; (remembered once every one is found: a model registered later may yet answer a missing one)
+(define required-models (make-weak-hasheq))
 (define (model-required-models m)
-  (for*/list ([r (in-list (model-required m))] [x (in-value (find-model (car r) (cdr r)))] #:when x) x))
+  (or (hash-ref required-models m #f)
+      (let ([found (for*/list ([r (in-list (model-required m))] [x (in-value (find-model (car r) (cdr r)))] #:when x) x)])
+        (when (= (length found) (length (model-required m))) (hash-set! required-models m found))
+        found)))
 
 ;; ---- questions about a model ----------------------------------------------------------------
 ;; model-class : model qualified-name -> class-info|#f   its own classes, then those of the models it builds on
@@ -277,7 +282,19 @@
       (for/or ([r (in-list (model-required-models m))]) (model-class r name))))
 
 ;; model-element-type : model type-name element-name -> CType|#f   searching the base chain
+;; (remembered per model; an answer of none only once the models it builds on are all found)
+(define element-types (make-weak-hasheq))   ; model -> (cons type elt) -> CType|#f
 (define (model-element-type m type elt)
+  (define memo (hash-ref! element-types m make-hash))
+  (define key (cons type elt))
+  (define v (hash-ref memo key absent))
+  (if (eq? v absent)
+      (let ([t (element-type m type elt)])
+        (when (or t (hash-ref required-models m #f) (null? (model-required m))) (hash-set! memo key t))
+        t)
+      v))
+(define absent (string->uninterned-symbol "absent"))
+(define (element-type m type elt)
   (let loop ([t type])
     (define ci (and t (model-class m t)))
     (cond [(not ci) #f]
@@ -332,7 +349,15 @@
 ;; names an element (`subject`), or a search whose path gives the elements (`patient` ->
 ;; `subject.where(resolve() is Patient)` -> `subject`; `agent.who|entity.what` -> both); a
 ;; `where(…)` step only narrows by the referenced type, which matching the reference decides anyway.
+(define relationships (make-weak-hasheq))   ; model -> (list type ctx) -> paths   (asked for each record)
 (define (model-relationships m type ctx)
+  (define memo (hash-ref! relationships m make-hash))
+  (define key (list type ctx))
+  (or (hash-ref memo key #f)
+      (let ([ps (relationships-of m type ctx)])
+        (when (or (hash-ref required-models m #f) (null? (model-required m))) (hash-set! memo key ps))
+        ps)))
+(define (relationships-of m type ctx)
   (let loop ([t type])
     (define ci (and t (model-class m t)))
     (cond [(not ci) '()]

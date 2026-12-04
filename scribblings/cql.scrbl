@@ -1,7 +1,8 @@
 #lang scribble/manual
 @(require (for-label racket/base racket/contract
                      cql/parser/parse cql/compile cql/elm/json cql/interp cql/run cql/measure
-                     cql/value cql/error cql/model/modelinfo cql/cqm cql/workspace))
+                     cql/value cql/error cql/model/modelinfo cql/cqm cql/workspace cql/population
+                     (only-in fhir/parallel default-workers)))
 
 @; tt : code inside a sentence, exactly as typed (scribble's own tt would turn -- into a dash and
 @; 'x' into curly quotes)
@@ -528,6 +529,19 @@ Compiles the library and, once each, the libraries it includes (found by @racket
 @tt{name version -> cql-library | #f}), binding the include aliases. The main library's parameters
 apply to its includes. A definition that does not translate raises its error when evaluated
 (@racket[compile-library/partial]).}
+@defproc[(library-linker [lib cql-library?]
+                         [#:resolver resolver procedure? (lambda (name version) #f)]
+                         [#:valuesets valuesets procedure? (lambda (url) #f)]
+                         [#:parameters parameters hash? (hash)]
+                         [#:offset offset (or/c exact-integer? #f) #f]) (-> procedure? rlib?)]{
+The library over each data source given in turn: @racket[load-runtime-library] for many patients,
+with what does not depend on the patient (the translations, the parameters' defaults, the value
+sets' members) worked out once. @racket[load-runtime-library] is one use of it.
+
+@racketblock[
+(define link (library-linker lib #:resolver resolver #:valuesets tx #:parameters params))
+(for/list ([pid (in-list pids)]) (measure-populations measure (link (data-of pid))))
+]}
 @defproc[(directory-resolver [dir (or/c path-string? #f)]) procedure?]{A resolver: @tt{<Name>.cql} in
 @racket[dir], else @racket[bundled-library]; cached. How the command line and a @hash-lang[] @tt{cql}
 module find their includes.}
@@ -554,6 +568,31 @@ One patient's proportion-measure populations (initial-population, denominator, e
 exception), each 0 or 1.}
 @defproc[(read-json-files [dir path-string?]) (listof hash?)]{Every @tt{.json} under a directory,
 MeasureReports excluded; a file holding a JSON array gives its objects.}
+
+@subsection[#:style 'unnumbered]{@tt{cql/population}}
+@defmodule[cql/population]
+
+@defproc[(population-populations [spec hash?] [patients (listof list?)]
+                                 [#:workers workers exact-positive-integer? (default-workers)])
+         (listof (or/c hash? string?))]{
+A proportion measure's populations for every patient of a population, in order, on as many worker
+processes as there are cores (or @racket[workers]; @tt{FHIR_WORKERS} sets the default, and one
+evaluates here). Each patient is the list of its records; each answer is what
+@racket[measure-populations] gives, or a string saying why the patient could not be evaluated.
+A worker starts empty, so @racket[spec] is plain data naming what does not depend on the patient,
+which each worker reads once:
+
+@racketblock[
+(hash 'measure measure                      (code:comment "the Measure resource")
+      'library "BreastCancerScreeningFHIR"  (code:comment "its main library's name")
+      'libraries "cql/"                     (code:comment "where <Name>.cql files are")
+      'valuesets "valuesets/"               (code:comment "ValueSet JSON, with expansions")
+      'parameters (hash "Measurement Period"
+                        "Interval[@2026-01-01T00:00:00.000Z, @2026-12-31T23:59:59.999Z]")
+      'offset 0)
+]}
+@defproc[(spec-evaluator [spec hash?]) (-> list? (or/c hash? string?))]{What each worker makes of
+@racket[spec]: a patient's records to its populations.}
 
 @subsection[#:style 'unnumbered]{@tt{cql/cqm}}
 @defmodule[cql/cqm]

@@ -803,3 +803,37 @@ operators, `if`/`case`. Layers:
   writes the score where the release in force has it (`score-key`: R4's `measureScore`, from R5 on
   the choice `measureScoreQuantity`): it was R4's shape under every version. `workspace.rkt`'s
   `fhir-model-version` and `model/core-package.rkt`'s core package come from `fhir/release`.
+
+- **A population at scale** (2026-12-04; the owner, after fhir-examples' comparison with fhir4ds,
+  `compare/fhir4ds/RESULTS.md`: "I think I can even make my cql engine faster to beat the fhir4ds
+  one"). Measured first: on Breast Cancer Screening over 11,600 patients cql took 6.63 s on one
+  thread, fhir4ds (CQL as SQL in DuckDB, four cores) 4.28 s. Profiled, a third of cql's time was
+  work that depends only on the library, done again for every patient. Now, behaviour held by every
+  gate (TCK 1820/1823, QI-Core 188/190, eCQM 71/76, evaluator and kept-translation 0 differ, QDM,
+  the workspace, fhir-server's measure server 60/65):
+  - **`library-linker`** (run.rkt): the library over each data given, translating, finding each
+    include's library, the main library's parameter defaults and one table of value-set members
+    (`runtime #:vocabularies`, shared by the runtimes it makes) worked out once.
+    `load-runtime-library` and `link-runtime-library` are one use of it; `$evaluate-measure`
+    (measure.rkt) and the workspace's run (workspace.rkt) link each patient with one.
+  - **A runtime library's tables are made when asked** (interp.rkt `lazy-table`, `table-ref`):
+    a definition's, parameter's or term's promise is made the first time its name is looked up
+    (library-tables indexes them by name, once a library), not every one of every included
+    library for every patient. A link: 0.05 -> 0.027 ms.
+  - **The model's answers are remembered** (model/modelinfo.rkt): `model-element-type`,
+    `model-relationships` (it re-parsed each relationship's search path for every record) and
+    `model-required-models`, per model — an answer of none only once the models it builds on are
+    all found (one registered later could change it). A retrieve's `{url}Type` is read once a
+    string (interp.rkt `type-reference`).
+  - **`cql/population`** (new): `population-populations spec patients #:workers n` — a proportion
+    measure's populations for every patient, on worker processes (fhir/parallel's pool; patients
+    sent 64 to a message), the Spec plain data each worker reads once (the Measure, the library's
+    name and directory, a value-set directory, parameters as CQL text, the offset). With one
+    worker it runs here. `tests/population-test.rkt`: Breast's 58 cases here and on two workers
+    are the one-patient route's answers and every case's MeasureReport.
+  Measured again (fhir-examples' comparison, all four measures): Breast 6.63 -> 4.31 s on one
+  thread, 2.53 s on four workers (their start and each translating the libraries inside the
+  time), against fhir4ds's 4.28; Cervical 1.62 against 1.96, Diabetes 2.66 against 4.96; every
+  copy right. What a worker run still pays: about 0.85 s to start four workers, and the parent
+  writing every patient's records as fasl (0.36 s for 11,600), one thread. Not done: a worker
+  reading its patients itself (from a directory or a store) instead of being sent them.

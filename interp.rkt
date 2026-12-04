@@ -60,7 +60,7 @@
           [rlib-eval   (-> rlib? elm-expr? cql-value?)]
           ;; rlib-call : a library's function applied to values (a measure observation per episode)
           [rlib-call   (-> rlib? string? (listof cql-value?) cql-value?)]
-          [runtime     (-> procedure? procedure? (or/c exact-integer? #f) runtime?)]
+          [runtime     (->* (procedure? procedure? (or/c exact-integer? #f)) (#:vocabularies hash?) runtime?)]
           [runtime?    (-> any/c boolean?)]
           [rlib?       (-> any/c boolean?)]
           [ienv?       (-> any/c boolean?)]
@@ -83,15 +83,19 @@
 ;;                  a code-filtered retrieve, by the codes value's identity (a ValueSetRef's value is
 ;;                  the library's term object, shared by every evaluation of it: a missed identity is
 ;;                  only a recomputation, never a wrong answer)
-;;   vocabularies : url -> Vocabulary | #f                       a value set's members (#f: unavailable)
+;;   vocabularies : url -> Vocabulary | #f                       a value set's members (#f: unavailable);
+;;                  it depends on the valueset function alone, so runtimes made over the same one
+;;                  (one patient after another: run.rkt's library-linker) may share the table
 ;; A Vocabulary is (vocabulary members codes): members is (hash (cons system code) -> #t); codes is a
 ;; thunk for the code-only index (code -> #t), built the first time a code without a system is tested.
 ;; A computation that raises stores nothing, so its error recurs exactly as it would uncached.
 (struct runtime (data valueset offset typed retrieves vocabularies)
   #:constructor-name make-runtime-struct #:omit-define-syntaxes)
 (struct vocabulary (members codes))
-;; runtime : (type -> resources) (url -> members|#f) offset -> Runtime   with empty caches
-(define (runtime data valueset offset) (make-runtime-struct data valueset offset (make-hash) (make-hash) (make-hash)))
+;; runtime : (type -> resources) (url -> members|#f) offset [#:vocabularies] -> Runtime   with empty
+;; caches, but the vocabularies table given (one shared by runtimes over the same valueset function)
+(define (runtime data valueset offset #:vocabularies [vocabularies (make-hash)])
+  (make-runtime-struct data valueset offset (make-hash) (make-hash) vocabularies))
 
 ;; runtime-resources : Runtime model type-name -> (listof ModelNode)   the data's records of a class,
 ;; read as the model's nodes. The data is asked for the class's name and the model (a source that
@@ -130,7 +134,9 @@
 ;; expression definitions, and the static terms (its code systems and value sets, immutable objects
 ;; in a table make-rlib copies). Built once per library (make-rlib runs per patient; FHIRHelpers alone
 ;; has dozens of overloads, and rebuilding the table per patient was half of a measure's run time).
-(struct libtables (funcs first-funcs defs static-terms models))
+;; defs, params, coded: a library's definitions, parameters and codes/concepts by name (a later
+;; statement of a name wins, as it did when each was set in order)
+(struct libtables (funcs first-funcs defs static-terms models params coded))
 (define library-tables-cache (make-ephemeron-hasheq))
 ;; library-tables : elm-library -> LibTables
 (define (library-tables lib)
@@ -141,15 +147,19 @@
                ;; name -> overloads in declaration order
                (define funcs (for/fold ([h (hash)]) ([s (in-list (reverse fs))])
                                (hash-update h (elm-function-def-name s) (lambda (l) (cons s l)) '())))
-               (define static-terms (make-hash))   ; never mutated: make-rlib copies it
+               (define static-terms (make-hash))   ; never mutated: shared by every runtime library of it
                (for ([c (in-list (elm-library-codesystems lib))])
                  (hash-set! static-terms (elm-codesystem-def-name c)
                             (cql-obj "CodeSystem" (hash 'id (elm-codesystem-def-id c) 'version (or (elm-codesystem-def-version c) cql-null)))))
                (for ([v (in-list (elm-library-valuesets lib))])
                  (hash-set! static-terms (elm-valueset-def-name v)
                             (cql-obj "ValueSet" (hash 'id (elm-valueset-def-id v) 'version (or (elm-valueset-def-version v) cql-null)))))
-               (libtables funcs (for/hash ([(k v) (in-hash funcs)]) (values k (car v))) (filter elm-def? statements) static-terms
-                          (library-models lib)))))
+               (libtables funcs (for/hash ([(k v) (in-hash funcs)]) (values k (car v)))
+                          (for/hash ([s (in-list statements)] #:when (elm-def? s)) (values (elm-def-name s) s))
+                          static-terms (library-models lib)
+                          (for/hash ([p (in-list (elm-library-parameters lib))]) (values (elm-parameter-def-name p) p))
+                          (for/fold ([h (hash)]) ([c (in-list (append (elm-library-codes lib) (elm-library-concepts lib)))])
+                            (hash-set h (if (elm-code-def? c) (elm-code-def-name c) (elm-concept-def-name c)) c))))))
 ;; library-models : elm-library -> (hash url -> Model)   the data models the library's `using`s name,
 ;; by the url a Retrieve's dataType carries (`{url}Type`); a model not installed is left out (its
 ;; retrieve says so when it runs)
@@ -161,31 +171,49 @@
 
 (define (make-rlib lib includes rt overrides)
   (define now (current-moment))
-  (match-define (libtables funcs first-funcs def-statements static-terms models) (library-tables lib))
-  (define defs (make-hash)) (define params (make-hash)) (define terms (hash-copy static-terms))
-  (define rl (rlib (elm-library-id lib) defs funcs params terms includes rt first-funcs (make-hash) models))
+  (match-define (libtables funcs first-funcs def-statements static-terms models param-defs coded) (library-tables lib))
   (define run (elm-runner))   ; the evaluator, chosen once for the library
   (define (env) (ienv defs (hash) first-funcs now rl rt))
-  (for ([s (in-list def-statements)])
-    (hash-set! defs (elm-def-name s) (delay-value (lambda () (run (elm-def-expression s) (env))))))
-  (for ([p (in-list (elm-library-parameters lib))])
-    (define n (elm-parameter-def-name p))
-    (hash-set! params n (delay-value (lambda ()
-                                       (cond [(hash-has-key? overrides n) (hash-ref overrides n)]
-                                             [(elm-parameter-def-default p) (run (elm-parameter-def-default p) (env))]
-                                             [else cql-null])))))
-  (for ([c (in-list (elm-library-codes lib))])
-    (hash-set! terms (elm-code-def-name c)
-               (delay-value (lambda ()
-                              (define cs (run (elm-code-def-codesystem* c) (env)))
-                              (cql-code (elm-code-def-id c) (obj-field cs 'id) (obj-field cs 'version) (elm-code-def-display c))))))
-  (for ([c (in-list (elm-library-concepts lib))])
-    (hash-set! terms (elm-concept-def-name c)
-               (delay-value (lambda ()
-                              (cql-concept (for/list ([r (in-list (elm-concept-def-codes c))])
-                                             (run (elm-term-ref "CodeRef" (elm-term-ref-name r) (elm-term-ref-library r)) (env)))
-                                           (elm-concept-def-display c))))))
+  ;; each table's promise is made the first time its name is asked for, and is the same after that:
+  ;; a measure reaches a few of its libraries' definitions, and these are made for every patient
+  (define defs
+    (lazy-table (lambda (n) (let ([s (hash-ref def-statements n #f)])
+                              (and s (delay-value (lambda () (run (elm-def-expression s) (env)))))))))
+  (define params
+    (lazy-table (lambda (n) (let ([p (hash-ref param-defs n #f)])
+                              (and p (delay-value (lambda ()
+                                                    (cond [(hash-has-key? overrides n) (hash-ref overrides n)]
+                                                          [(elm-parameter-def-default p) (run (elm-parameter-def-default p) (env))]
+                                                          [else cql-null]))))))))
+  (define terms
+    (lazy-table (lambda (n)
+                  (match (hash-ref coded n #f)
+                    [(? elm-code-def? c)
+                     (delay-value (lambda ()
+                                    (define cs (run (elm-code-def-codesystem* c) (env)))
+                                    (cql-code (elm-code-def-id c) (obj-field cs 'id) (obj-field cs 'version) (elm-code-def-display c))))]
+                    [(? elm-concept-def? c)
+                     (delay-value (lambda ()
+                                    (cql-concept (for/list ([r (in-list (elm-concept-def-codes c))])
+                                                   (run (elm-term-ref "CodeRef" (elm-term-ref-name r) (elm-term-ref-library r)) (env)))
+                                                 (elm-concept-def-display c))))]
+                    [#f (hash-ref static-terms n #f)]))))
+  (define rl (rlib (elm-library-id lib) defs funcs params terms includes rt first-funcs (make-hash) models))
   rl)
+
+;; A Table is a hash (name -> promise|value), or a LazyTable: (lazy-table made make), `make` : name ->
+;; promise|#f answering a name's promise, kept in `made` the first time it is asked for.
+(struct lazy-table* (made make))
+(define (lazy-table make) (lazy-table* (make-hash) make))
+;; table-ref : Table name (-> any) -> promise|value
+(define (table-ref t name fail)
+  (if (hash? t)
+      (hash-ref t name fail)
+      (let ([made (lazy-table*-made t)])
+        (or (hash-ref made name #f)
+            (let ([p ((lazy-table*-make t) name)])
+              (cond [p (hash-set! made name p) p]
+                    [else (fail)]))))))
 (define (elm-code-def-codesystem* c)
   (define r (elm-code-def-codesystem c))
   (elm-term-ref "CodeSystemRef" (elm-term-ref-name r) (elm-term-ref-library r)))
@@ -201,7 +229,7 @@
 
 ;; rlib-value : rlib name -> value   a definition's value
 (define (rlib-value rl name)
-  (in-library rl (lambda () (force-value (hash-ref (rlib-defs rl) name (lambda () (fail (format "unknown definition ~a" name))))))))
+  (in-library rl (lambda () (force-value (table-ref (rlib-defs rl) name (lambda () (fail (format "unknown definition ~a" name))))))))
 ;; rlib-eval : rlib ELM -> value   one expression in the library's context
 (define (rlib-eval rl expr)
   (in-library rl (lambda () ((elm-runner) expr (rlib-env rl)))))
@@ -285,17 +313,17 @@
     [(elm-query-let-ref name) (lookup-operand name env)]
     [(elm-identifier-ref "$this") (current-sort-row)]
     [(elm-identifier-ref name) (eval-property (current-sort-row) name)]
-    [(elm-expression-ref name #f) (force-value (hash-ref (ienv-defs env) name (lambda () (fail (format "unknown reference ~a" name)))))]
+    [(elm-expression-ref name #f) (force-value (table-ref (ienv-defs env) name (lambda () (fail (format "unknown reference ~a" name)))))]
     [(elm-expression-ref name lib) (rlib-value (target-lib env lib) name)]
     [(elm-parameter-ref name lib)
      (define rl (target-lib env lib))
      (if rl
-         (force-value (hash-ref (rlib-params rl) name (lambda () (fail (format "unknown parameter ~a" name)))))
+         (force-value (table-ref (rlib-params rl) name (lambda () (fail (format "unknown parameter ~a" name)))))
          (fail (format "parameter ~a has no value" name)))]
     [(elm-term-ref kind name lib)
      (define rl (target-lib env lib))
      (if rl
-         (force-value (hash-ref (rlib-terms rl) name (lambda () (fail (format "unknown ~a ~a" kind name)))))
+         (force-value (table-ref (rlib-terms rl) name (lambda () (fail (format "unknown ~a ~a" kind name)))))
          (fail (format "~a ~a needs a library" kind name)))]
     [(elm-code code sys display)
      (define cs (eval-elm (elm-term-ref "CodeSystemRef" (elm-term-ref-name sys) (elm-term-ref-library sys)) env))
@@ -482,19 +510,19 @@
     [(elm-identifier-ref "$this") (lambda (env) (current-sort-row))]
     [(elm-identifier-ref name) (lambda (env) (eval-property (current-sort-row) name))]
     [(elm-expression-ref name #f)
-     (lambda (env) (force-value (hash-ref (ienv-defs env) name (lambda () (fail (format "unknown reference ~a" name))))))]
+     (lambda (env) (force-value (table-ref (ienv-defs env) name (lambda () (fail (format "unknown reference ~a" name))))))]
     [(elm-expression-ref name lib) (lambda (env) (rlib-value (target-lib env lib) name))]
     [(elm-parameter-ref name lib)
      (lambda (env)
        (define rl (target-lib env lib))
        (if rl
-           (force-value (hash-ref (rlib-params rl) name (lambda () (fail (format "unknown parameter ~a" name)))))
+           (force-value (table-ref (rlib-params rl) name (lambda () (fail (format "unknown parameter ~a" name)))))
            (fail (format "parameter ~a has no value" name))))]
     [(elm-term-ref kind name lib)
      (lambda (env)
        (define rl (target-lib env lib))
        (if rl
-           (force-value (hash-ref (rlib-terms rl) name (lambda () (fail (format "unknown ~a ~a" kind name)))))
+           (force-value (table-ref (rlib-terms rl) name (lambda () (fail (format "unknown ~a ~a" kind name)))))
            (fail (format "~a ~a needs a library" kind name))))]
     [(elm-code code sys display)
      (define ccs (compile-elm (elm-term-ref "CodeSystemRef" (elm-term-ref-name sys) (elm-term-ref-library sys))))
@@ -679,12 +707,20 @@
 ;; retrieve-class : data-type Env -> (values Model class-name)   `{url}Type`: the model the library's
 ;; `using` names with that url (version and all), else any installed model with it
 (define (retrieve-class data-type env)
-  (define url (let ([x (regexp-match #rx"^{([^}]*)}" data-type)]) (and x (cadr x))))
+  (define parts (type-reference data-type))
+  (define url (car parts))
   (define lib (ienv-lib env))
   (define m (or (and url lib (hash-ref (rlib-models lib) url #f))
                 (and url (find-model-by-url url))
                 (fail (format "no data model is installed for ~a" data-type))))
-  (values m (simple-name data-type)))
+  (values m (cdr parts)))
+;; type-reference : `{url}Type` -> (cons url|#f class-name)   read once per type-name string (a
+;; retrieve's is the ELM's own string, asked again for every patient)
+(define type-references (make-weak-hash))
+(define (type-reference data-type)
+  (hash-ref! type-references data-type
+             (lambda () (cons (let ([x (regexp-match #rx"^{([^}]*)}" data-type)]) (and x (cadr x)))
+                              (simple-name data-type)))))
 
 ;; model-type-ref? : type-name -> boolean   `{url}X` where url is a data model's (not System's)
 (define model-urls (make-weak-hash))
