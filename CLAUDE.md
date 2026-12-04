@@ -837,3 +837,8 @@ operators, `if`/`case`. Layers:
   copy right. What a worker run still pays: about 0.85 s to start four workers, and the parent
   writing every patient's records as fasl (0.36 s for 11,600), one thread. Not done: a worker
   reading its patients itself (from a directory or a store) instead of being sent them.
+  `resources->data` (what a worker scopes each patient's records with) finds the patient and makes
+  its "is this record theirs" test once a model, not once a class asked (11,600 patients: 5.0 ->
+  4.2 s, the sorted route `patients-data` 3.8-4.1). Parallel threads (`thread #:pool 'own`) were
+  tried in place of processes and lose: two threads no faster than one, four six times slower —
+  one heap, so the evaluator's allocation and the shared caches serialise them. Use processes.

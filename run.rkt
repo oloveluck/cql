@@ -279,11 +279,15 @@
           [else (define want (string-append (model-name m) "." type))
                 ;; a record of the class or of a subclass (a QDM PositiveX record answers X)
                 (filter (lambda (r) (let ([t (record-type-name m r)]) (and t (or (equal? t want) (model-subtype? m t want))))) flat)]))
+  ;; the patient's key and the test of a record being theirs, once a model (not once a class asked)
+  (define contexts (make-hasheq))
+  (define (in-context m)
+    (hash-ref! contexts m (lambda () (in-patient-context m (single-patient m (lambda (t) (records-of m t)))))))
   (lambda (type m)
     (hash-ref! memo (cons type m)
                (lambda ()
                  (define rs* (records-of m type))
-                 (if ctx? (filter (in-patient-context m (single-patient m (lambda (t) (records-of m t)))) rs*) rs*)))))
+                 (if ctx? (filter (in-context m) rs*) rs*)))))
 
 ;; records-in : json -> (listof record)   a Bundle's resources, a cqm-models QDM patient document's
 ;; patient and data elements (cqm.rkt), else the record itself
