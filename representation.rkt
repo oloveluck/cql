@@ -179,6 +179,12 @@
 ;; under: name + each suffix the representation gives the type, else name + the class's own name
 (define (cap s) (if (string=? s "") s (string-append (string-upcase (substring s 0 1)) (substring s 1))))
 (define (choice-keys r name member)
+  (define memo (hash-ref! choice-keys-memo r make-hash))
+  (define k (cons name member))
+  (or (hash-ref memo k #f)
+      (let ([ks (choice-keys* r name member)]) (hash-set! memo k ks) ks)))
+(define choice-keys-memo (make-weak-hasheq))       ; rep -> (cons element member) -> keys (asked for every read)
+(define (choice-keys* r name member)
   (cond [(not (eq? (representation-choice r) 'suffixed)) (list (string->symbol name))]
         [(hash-ref (representation-choice-suffixes r) member #f)
          => (lambda (sfx) (for/list ([x (in-list sfx)]) (string->symbol (string-append name x))))]

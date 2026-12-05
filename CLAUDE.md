@@ -842,3 +842,20 @@ operators, `if`/`case`. Layers:
   4.2 s, the sorted route `patients-data` 3.8-4.1). Parallel threads (`thread #:pool 'own`) were
   tried in place of processes and lose: two threads no faster than one, four six times slower —
   one heap, so the evaluator's allocation and the shared caches serialise them. Use processes.
+  **What a patient's evaluation costs** (2026-12-05; the owner asked whether macros or fewer
+  objects would help, the garbage collector in mind). Measured first, Breast's 11,600 patients one
+  at a time in one process: garbage collection is 1-2% of the time (about 260 KB allocated a
+  patient, nearly all of it short-lived), so allocation is not what limits a process — it is what
+  limits parallel threads, which share one heap. The time is look-ups the library already fixes,
+  made again at run time: a definition, parameter or term found by its name (an equal-hash of a
+  string) at every use, a retrieve's model found from its `{url}Type` text, a choice element's JSON
+  keys made by appending strings and interning a symbol at every read. Moved to when the closure
+  is built or remembered per library (interp.rkt `table-reader`: a compiled reference keeps the
+  promise it found with the table it came from; `retrieve-class` by the library's models table and
+  the ELM string's identity; representation.rkt `choice-keys` per representation; an operand
+  look-up makes no failure closure): back to back on one machine, median of three, 4.47 -> 4.18 s
+  and 260 -> 231 KB a patient. Every gate as it was. What is left in the profile is the same kind,
+  larger: operands and query aliases kept in immutable string-keyed hashes (a slot per name,
+  resolved when the closure is built, would replace them), a property read through the model at
+  every access (a reader per Property node, as CodePaths are per retrieve), and each patient's
+  records wrapped as nodes and filtered by code. Together perhaps a third; not a different order.

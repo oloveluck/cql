@@ -205,6 +205,19 @@
 ;; promise|#f answering a name's promise, kept in `made` the first time it is asked for.
 (struct lazy-table* (made make))
 (define (lazy-table make) (lazy-table* (make-hash) make))
+;; table-reader : name (-> string) -> (Table -> promise|value)   a compiled reference's look-up: the
+;; promise found in a table is kept with the table it came from (one pair, replaced whole), so the
+;; same reference read again over the same table (a patient's runtime library: a query reads its
+;; references once a row) is not looked up again by name
+(define (table-reader name message)
+  (define last (cons #f #f))
+  (lambda (t)
+    (let ([c last])
+      (if (eq? (car c) t)
+          (cdr c)
+          (let ([p (table-ref t name (lambda () (fail (message))))])
+            (set! last (cons t p))
+            p)))))
 ;; table-ref : Table name (-> any) -> promise|value
 (define (table-ref t name fail)
   (if (hash? t)
@@ -510,19 +523,22 @@
     [(elm-identifier-ref "$this") (lambda (env) (current-sort-row))]
     [(elm-identifier-ref name) (lambda (env) (eval-property (current-sort-row) name))]
     [(elm-expression-ref name #f)
-     (lambda (env) (force-value (table-ref (ienv-defs env) name (lambda () (fail (format "unknown reference ~a" name))))))]
+     (define read (table-reader name (lambda () (format "unknown reference ~a" name))))
+     (lambda (env) (force-value (read (ienv-defs env))))]
     [(elm-expression-ref name lib) (lambda (env) (rlib-value (target-lib env lib) name))]
     [(elm-parameter-ref name lib)
+     (define read (table-reader name (lambda () (format "unknown parameter ~a" name))))
      (lambda (env)
        (define rl (target-lib env lib))
        (if rl
-           (force-value (table-ref (rlib-params rl) name (lambda () (fail (format "unknown parameter ~a" name)))))
+           (force-value (read (rlib-params rl)))
            (fail (format "parameter ~a has no value" name))))]
     [(elm-term-ref kind name lib)
+     (define read (table-reader name (lambda () (format "unknown ~a ~a" kind name))))
      (lambda (env)
        (define rl (target-lib env lib))
        (if rl
-           (force-value (table-ref (rlib-terms rl) name (lambda () (fail (format "unknown ~a ~a" kind name)))))
+           (force-value (read (rlib-terms rl)))
            (fail (format "~a ~a needs a library" kind name))))]
     [(elm-code code sys display)
      (define ccs (compile-elm (elm-term-ref "CodeSystemRef" (elm-term-ref-name sys) (elm-term-ref-library sys))))
@@ -543,7 +559,8 @@
      (define cs (compile-all operands))
      (lambda (env) (precision-apply op prec (cs env) env))]
     [(elm-operand-ref name)
-     (lambda (env) (hash-ref (ienv-operands env) name (lambda () (fail (format "unbound operand ~a" name)))))]
+     (lambda (env) (let ([v (hash-ref (ienv-operands env) name unbound)])
+                     (if (eq? v unbound) (fail (format "unbound operand ~a" name)) v)))]
     [(elm-function-ref name lib operands sig)
      (define cs (compile-all operands))
      (lambda (env)
@@ -707,9 +724,20 @@
 ;; retrieve-class : data-type Env -> (values Model class-name)   `{url}Type`: the model the library's
 ;; `using` names with that url (version and all), else any installed model with it
 (define (retrieve-class data-type env)
+  (define lib (ienv-lib env))
+  (if lib
+      (let ([known (hash-ref! retrieve-classes (rlib-models lib) make-weak-hasheq)])
+        (define mc (or (hash-ref known data-type #f)
+                       (let-values ([(m c) (find-retrieve-class data-type lib)])
+                         (define mc (cons m c)) (hash-set! known data-type mc) mc)))
+        (values (car mc) (cdr mc)))
+      (find-retrieve-class data-type #f)))
+;; the answers of a library's `using`s, by the ELM's own string (each retrieve node's; another string
+;; of the same text is only looked up again)
+(define retrieve-classes (make-weak-hasheq))       ; rlib-models -> (hasheq data-type -> (cons Model class))
+(define (find-retrieve-class data-type lib)
   (define parts (type-reference data-type))
   (define url (car parts))
-  (define lib (ienv-lib env))
   (define m (or (and url lib (hash-ref (rlib-models lib) url #f))
                 (and url (find-model-by-url url))
                 (fail (format "no data model is installed for ~a" data-type))))
@@ -768,7 +796,10 @@
 
 ;; query aliases and lets live in the operand table (OperandRef, AliasRef and QueryLetRef all read it)
 (define (lookup-operand name env)
-  (hash-ref (ienv-operands env) name (lambda () (fail (format "unbound alias ~a" name)))))
+  (let ([v (hash-ref (ienv-operands env) name unbound)])
+    (if (eq? v unbound) (fail (format "unbound alias ~a" name)) v)))
+;; unbound : what an operand look-up answers for a name with no value (no failure thunk made a call)
+(define unbound (string->uninterned-symbol "unbound"))
 
 ;; the row a ByExpression/ByColumn sort key is evaluated against (IdentifierRef resolves on it)
 (define current-sort-row (make-parameter #f))
