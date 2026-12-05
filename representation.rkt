@@ -92,7 +92,9 @@
   [code-class?    (-> model? string? boolean?)]
   [concept-codings-element (-> model? string? (or/c string? #f))]
   [reference-key  (-> representation? any/c (or/c (cons/c (or/c string? #f) string?) #f))]
-  [record-type-name (-> model? hash? (or/c string? #f))]))
+  [record-type-name (-> model? hash? (or/c string? #f))]
+  ;; json-path-reader : model class (listof step) -> (json -> (listof json) | 'unshaped) | #f
+  [json-path-reader (-> model? string? (listof string?) (or/c procedure? #f))]))
 
 (struct representation (type-key choice scalar-element reference shapes choice-suffixes
                         type-prefix element-keys code-system-prefix profiles) #:transparent)
@@ -277,6 +279,52 @@
 (define (element-key r j name)
   (or (for/first ([k (in-list (hash-ref (representation-element-keys r) name '()))] #:when (hash-has-key? j k)) k)
       (string->symbol name)))
+
+;; json-path-reader : model class (listof step) -> (json -> (listof json) | 'unshaped) | #f
+;; The values a path of elements reaches from a record of `class`, read from its JSON: what
+;; `node-property` step after step reads (lists fanned out, absent and null values nothing), as the
+;; JSON each value is written as, for a path whose shape the model fixes — each step an element the
+;; model knows (no choice, no mapping, no representation-specific key, not the scalar element), every
+;; step but the last of a model class, the last a model class too. #f for any other path. A record whose
+;; JSON departs from that shape where `wrap` would read it otherwise — an object naming its own class
+;; below the record, a list where one value is declared, a list in a list — answers 'unshaped, and is
+;; read the generic way. (A patient's records are scoped by their references this way: the generic
+;; reading was most of scoping a 54,427-record patient.)
+(define (json-path-reader m class steps)
+  (define r (model-representation m))
+  ;; Step is (vector key many?)
+  (define plan
+    (let loop ([t class] [steps steps] [acc '()])
+      (cond
+        [(null? steps) (reverse acc)]
+        [else
+         (define name (car steps))
+         (define et (model-element-type m t name))
+         (define many? (and et (list-ctype? et)))
+         (define next (if many? (ctype-element et) et))
+         (and et (string? next) (model-type-name? next)
+              (not (model-element-target m t name))
+              (not (hash-has-key? (representation-element-keys r) name))
+              (not (equal? name (representation-scalar-element r)))
+              (loop next (cdr steps) (cons (vector (string->symbol name) many?) acc)))])))
+  (and plan (pair? plan)
+       (lambda (j)
+         (let/ec escape
+           (for/fold ([vs (list j)] [root? #t] #:result vs) ([step (in-list plan)])
+             (define key (vector-ref step 0))
+             (define many? (vector-ref step 1))
+             (values
+              (for*/list ([v (in-list vs)]
+                          #:when (hash? v)
+                          #:unless (and (not root?) (named-type r v) (escape 'unshaped))
+                          [x (in-list (let ([x (hash-ref v key #f)])
+                                        (cond [(or (not x) (eq? x 'null)) '()]
+                                              [(list? x) (if many? x (escape 'unshaped))]
+                                              [else (list x)])))]
+                          #:unless (and (list? x) (escape 'unshaped))
+                          #:unless (eq? x 'null))
+                x)
+              #f))))))
 
 ;; node-property-all : ModelNode string -> CqlValue   as node-property, but a single-valued element
 ;; written under a declared list key is every item (what a retrieve's code filter matches: cqm-models' getCode)

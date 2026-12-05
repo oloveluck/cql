@@ -39,6 +39,11 @@ with no name to its caller's frame, so a profile points where to look and the be
 | 6 | **polymorphic inline cache on overload dispatch** (`fitting-overload`) | a call the translator wrote without a signature (FHIRHelpers' implicit conversions: `ToString` has one overload per string type) tests every overload's operand types at every call; the winner depends only on the arguments' classes | **cds bench, largest patient: `Lab Count` 21,847 → 217 ms (100×), all rules 22.4 s → 0.78 s** | yes (`DISPATCH_CACHE`) |
 | 7 | a record's class by its type name; references scanned, not matched | scoping a record to its patient ran a regular expression for its class and one for each reference | first code-filtered retrieve over 48,554 Observations 416 → 295 ms | yes |
 | 8 | records partitioned by class once (`resources->data`) | each type asked filtered every record of the patient (54,427) again | the join's `[Encounter]` 56 → 4.6 ms; the first retrieve 295 → 243 ms; all rules 0.78 → 0.50 s | yes |
+| 9 | a record's patient references read from its JSON by a reader resolved once per class (`json-path-reader`, as a retrieve's CodePath is) | scoping read each relationship path through the generic navigation, behind contract wrappers: ~5 µs a record | scoping the largest patient's 54,427 records ~200 → ~130 ms; held to the generic reading on 1,210 vendored records and 10,548 changed copies (`tests/patient-reach-test.rkt`) | yes |
+| 10 | **an index of a class's records by code** (`code-groups`: records grouped by their (system, code) pairs at the code property, once a runtime) — indexing by the library's data requirements | each code-filtered retrieve tested every record of its class (~0.75 µs a record); whether a record matches depends only on its pairs, and 48,554 Observations hold a few hundred | every code-filtered retrieve after a class's first: `Creatinine Count` 48 → 0.4 ms, `Low Hemoglobin` 51 → 0.7 ms; building the index costs the first about 15 ms more | yes (`CODE_INDEX`) |
+| 11 | a single-source query compiled to one loop (`compile-query`) | a compiled query handed its parts back to the shared query engine, which made a hash per row, copied it into the environment and found each part's closure again | with 12: `Lab Count` (two nested queries an Observation) 221 → 150 ms; each about half | yes (`QUERY_LOOP`) |
+| 12 | a monomorphic inline cache at each function call site | a call without a signature built a key of its arguments' classes and looked the overload up in a table at every call | see 11 | yes (`CALL_SITE_CACHE`) |
+| 13 | `exists` fused with its query (stop at the first row that holds) | `exists (X where …)` builds the whole filtered list | not built: what is left in `Lab Count` is reading properties, not building lists, and a fused `exists` would skip errors in later rows that the tree walker raises (the two evaluators must agree) | no (not built) |
 
 **Together** (rows 1, 4, 6, 7 and 8 against the commit before them, three pairs of alternating
 builds, medians):
@@ -54,6 +59,22 @@ Every answer the same (the benchmarks check), and every gate of the package: 1,0
 suite 1820/1823, the corpora's floors, the evaluator and kept-translation comparisons; fhir-server's
 measure server 60/65.
 
+**Round 2** (rows 9–12 against the commit before them, three pairs of alternating builds, medians):
+
+| | before | after | |
+|---|---|---|---|
+| population bench, 11,600 patients | 2,874 ms | 2,572 ms | −11%, faster in 2 of 3 pairs, level in 1; rows 10–12 alone faster in 4 of 4 pairs (−6%) |
+| one whole patient, 3,398 records: all rules | 15.4 ms | 11.4 ms | −26% |
+| 6,180 records | 41.7 ms | 27.6 ms | −34% |
+| 54,427 records | 615 ms | 496 ms | −19% |
+
+Every answer the same, and every gate: 1,033 tests (with `tests/code-index-test.rkt`: the eCQM
+definitions, the QI-Core cases and a constructed patient whose retrieves match several code groups,
+each with and without the index; a planted slip in the index's ordering fails it), the evaluator
+differential 0 differ, the HL7 suite 1820/1823; fhir-server's measure server 60/65. The first
+retrieve of the largest patient did not get measurably faster (scoping gained, the index's build
+spent it): what is left there is wrapping each record as a node and reading its properties.
+
 **What the two benchmarks taught.** On the MADiE cases the profile is flat — about 190 operations a
 patient (10 runtime libraries, 12 definitions, 24 function calls, 56 property reads, 22
 retrieves, 27 queries) in ~230 µs, none dominant — and nothing tried there moved it by more than
@@ -64,10 +85,9 @@ the per-record ones.
 
 ## Next, named
 
-- Scoping a record to its patient still reads its references through the generic navigation
-  behind contract wrappers: ~5 µs a record (most of the first retrieve's 243 ms). A reader of the
-  relationship paths resolved once per class (as a retrieve's CodePath is) is the candidate.
-- Each code-filtered retrieve scans every record of its class (~0.75 µs a record). An index of a
-  class's records by code, built at the first code-filtered retrieve, would answer the others by
-  look-up (indexing by the library's data requirements).
-- `Lab Count`'s 187 ms is two nested one-item queries and a conversion an Observation (~4 µs).
+- Reading a property wraps each JSON value as a model node and asks the model for its element
+  (`read-property`, `wrap`, `system-value`): about half of `Lab Count` and most of the first
+  retrieve now. Readers specialised per (class, element) at the Property node, returning System
+  values directly where the element is a primitive, are the candidate.
+- An evaluation links its libraries and wraps its records afresh; a patient asked several rules in
+  succession (decision support at the point of care) pays it each time.

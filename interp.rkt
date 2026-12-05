@@ -48,6 +48,7 @@
           [run-elm     (-> elm-expr? ienv? cql-value?)]  ; the same, by the evaluator current-elm-evaluator names
           [compile-elm (-> elm-expr? procedure?)]        ; ELM node -> (Env -> CqlValue), compiled once per node
           [current-elm-evaluator (parameter/c (or/c 'compiled 'tree))]
+          [current-code-index? (parameter/c boolean?)]   ; code-filtered retrieves answered from records grouped by code
           ;; generic-codes : a resource and a code property -> its codes by the generic navigation (the
           ;; reference a retrieve's CodePath is held to, tests/code-path-test.rkt)
           [generic-codes (-> model-node? string? (listof cql-code?))]
@@ -77,6 +78,10 @@
 (define experiments-off
   (let ([v (getenv "CQL_EXPERIMENT_OFF")]) (if v (string-split v ",") '())))
 (define (experiment-off? name) (and (member name experiments-off) #t))
+;; current-code-index? : parameter of boolean   whether a code-filtered retrieve answers from the
+;; class's records grouped by code (`code-groups`) or filters every record; read once a retrieve, so
+;; a test holds the two to the same answers in one process
+(define current-code-index? (make-parameter (not (experiment-off? "CODE_INDEX"))))
 
 ;; ---- runtime libraries (execution over data) ---------------------------------
 ;; A Runtime is what a library runs against: `data` : type-name -> (listof resource jsexpr) (the
@@ -496,7 +501,7 @@
      (define ca (compile-elm a)) (define cb (compile-elm b))
      (lambda (env) (let* ([x (ca env)] [y (cb env)]) (timing-op-eval op prec x y)))]
     [(elm-query sources lets rels where ret ret-distinct sort agg)
-     (lambda (env) (run-query sources lets rels where ret ret-distinct sort agg env eval-elm/compiled))]
+     (compile-query sources lets rels where ret ret-distinct sort agg)]
     [(elm-instance class-type elems)
      (define fields (for/list ([te (in-list elems)]) (cons (elm-tuple-elem-name te) (compile-elm (elm-tuple-elem-value te)))))
      (lambda (env) (build-instance class-type (for/list ([f (in-list fields)]) (cons (car f) ((cdr f) env)))))]
@@ -571,10 +576,11 @@
                      (if (eq? v unbound) (fail (format "unbound operand ~a" name)) v)))]
     [(elm-function-ref name lib operands sig)
      (define cs (compile-all operands))
+     (define site (and (not (experiment-off? "CALL_SITE_CACHE")) (box #f)))
      (lambda (env)
        (define args (cs env))
        (if (ienv-lib env)
-           (call-library-function (target-lib env lib) name args sig env eval-elm/compiled)
+           (call-library-function (target-lib env lib) name args sig env eval-elm/compiled site)
            (eval-function name args env eval-elm/compiled)))]
     [(elm-is operand type)
      (define c (compile-elm operand))
@@ -634,20 +640,50 @@
 ;; are the call's signature, else the first whose types the argument values fit
 ;; run evaluates the body (the tree walker, or the compiled evaluator). The overload a signature picks
 ;; does not depend on the argument values, so it is memoised in the rlib.
-(define (call-library-function rl name args sig env [run eval-elm])
-  (define cands (hash-ref (rlib-funcs rl) name (lambda () (fail (format "unknown function ~a" name)))))
-  (define (types f) (map elm-operand-def-type (elm-function-def-operands f)))
-  (define f (or (and (null? (cdr cands)) (car cands))
-                (and sig (hash-ref! (rlib-overloads rl) (cons name sig)
-                                    (lambda () (for/first ([c (in-list cands)] #:when (equal? (types c) sig)) c))))
-                (fitting-overload cands args types)
-                (fail (format "no overload of ~a fits the arguments" name))))
+(define (call-library-function rl name args sig env [run eval-elm] [site #f])
+  (define f (or (site-overload site rl args) (chosen-overload rl name args sig site)))
   (define body (elm-function-def-expression f))
   (when (eq? body 'external) (fail (format "external function ~a has no implementation" name)))
   (define env* (struct-copy ienv (lib-env rl env)
                             [operands (for/fold ([h (hash)]) ([o (in-list (elm-function-def-operands f))] [a (in-list args)])
                                         (hash-set h (elm-operand-def-name o) a))]))
   (run body env*))
+
+;; chosen-overload : rlib name args signature Site -> elm-function-def   the overload a call takes,
+;; remembered at the call site when the choice is the same for the next call that reaches it there
+(define (chosen-overload rl name args sig site)
+  (define cands (hash-ref (rlib-funcs rl) name (lambda () (fail (format "unknown function ~a" name)))))
+  (define (types f) (map elm-operand-def-type (elm-function-def-operands f)))
+  (define by-name? (or (null? (cdr cands)) sig))
+  (define f (or (and (null? (cdr cands)) (car cands))
+                (and sig (hash-ref! (rlib-overloads rl) (cons name sig)
+                                    (lambda () (for/first ([c (in-list cands)] #:when (equal? (types c) sig)) c))))
+                (fitting-overload cands args types)
+                (fail (format "no overload of ~a fits the arguments" name))))
+  (when site
+    (cond [by-name? (set-box! site (vector rl 'any f))]
+          [(andmap model-node? args) (set-box! site (vector rl (map record-class args) f))]))
+  f)
+
+;; A Site is #f or a box of #f | (vector rlib classes def): what the call last chose there (a
+;; monomorphic inline cache). classes is 'any when the choice did not depend on the arguments (one
+;; overload, or the translator's signature), else each argument's (model . class): the choice
+;; depends only on those (fitting-overload). A miss chooses again and replaces it.
+;; site-overload : Site rlib args -> def|#f
+(define (site-overload site rl args)
+  (define v (and site (unbox site)))
+  (and v (eq? (vector-ref v 0) rl)
+       (let ([classes (vector-ref v 1)])
+         (or (eq? classes 'any)
+             (let loop ([cs classes] [as args])
+               (cond [(null? cs) (null? as)]
+                     [(null? as) #f]
+                     [else (define a (car as))
+                           (and (model-node? a) (eq? (model-node-model a) (car (car cs)))
+                                (equal? (model-node-type a) (cdr (car cs)))
+                                (loop (cdr cs) (cdr as)))])))
+         (vector-ref v 2))))
+(define (record-class a) (cons (model-node-model a) (model-node-type a)))
 
 ;; fitting-overload : (listof elm-function-def) (listof value) (elm-function-def -> types) -> def|#f
 ;; the first overload whose operand types the arguments fit. A call the translator wrote without a
@@ -704,7 +740,45 @@
          ;; the action was not done for): `~` a ValueSet holds when the mapped value set is that one
          (runtime-retrieve rt (list m type '~) property w
                            (lambda () (filter (lambda (n) (member (obj-field w 'id) (by-value-set n))) all)))
-         (runtime-retrieve rt (cons m type) property w (lambda () (filter (code-filter m type property w env) all))))]))
+         (runtime-retrieve rt (cons m type) property w (lambda () (code-filtered rt m type property w env))))]))
+
+;; code-filtered : Runtime model type property codes-value records env -> records
+;; the records whose codes at the property match: whether one does depends only on the (system, code)
+;; pairs it holds, so the class's records are grouped by those pairs once a runtime (`code-groups`)
+;; and each retrieve asks each group once, the matching groups' records back in their own order. A
+;; patient's 48,554 Observations fall in a few hundred groups.
+(define (code-filtered rt m type property w env)
+  (define-values (codes matches?) (code-filter-parts m type property w env))
+  (cond
+    [(not (current-code-index?)) (filter (lambda (n) (matches? (codes n))) (runtime-resources rt m type))]
+    [else
+     (define hits (for/list ([g (in-list (code-groups rt m type property codes))] #:when (matches? (car g))) (cdr g)))
+     (cond [(null? hits) '()]
+           [(null? (cdr hits)) (map cdr (car hits))]
+           [else (map cdr (sort (apply append hits) < #:key car))])]))
+;; code-groups : Runtime model type property (node -> codes) -> (listof (cons codes (listof (cons position node))))
+;; the class's records by the (system, code) pairs at the property, each group with one record's
+;; codes and its records in order
+(define (code-groups rt m type property codes)
+  (hash-ref! (runtime-retrieves rt) (vector 'code-groups m type property)
+             (lambda ()
+               (define groups (make-hash))      ; pairs -> (mcons codes reversed-records)
+               (define order '())
+               (for ([n (in-list (runtime-resources rt m type))] [i (in-naturals)])
+                 (define cs (codes n))
+                 (define key (code-key cs))
+                 (define g (hash-ref groups key #f))
+                 (if g
+                     (set-mcdr! g (cons (cons i n) (mcdr g)))
+                     (let ([g (mcons cs (list (cons i n)))]) (hash-set! groups key g) (set! order (cons g order)))))
+               (for/list ([g (in-list (reverse order))]) (cons (mcar g) (reverse (mcdr g)))))))
+
+;; code-key : (listof cql-code) -> key   the (system, code) pairs, as one string when each is text
+(define (code-key cs)
+  (match cs
+    [(list c) #:when (and (string? (cql-code-code c)) (string? (cql-code-system c)))
+     (string-append (cql-code-system c) "|" (cql-code-code c))]
+    [_ (for/list ([c (in-list cs)]) (cons (cql-code-system c) (cql-code-code c)))]))
 
 ;; mapped-value-set-reader : template-id property -> (ModelNode -> (listof url))|#f   when the profile
 ;; (a class of an installed mapping model, by identifier) maps a System.ValueSet alternative at the
@@ -781,11 +855,12 @@
                (define url (let ([x (regexp-match #rx"^{([^}]*)}" n)]) (and x (cadr x))))
                (and url (hash-ref! model-urls url (lambda () (and (find-model-by-url url) #t)))))))
 
-;; code-filter : model type code-property codes-value Env -> (ModelNode -> Boolean)   whether a record's
-;; codes at the property match the codes value: a value set by membership, a list of codes by `~`.
-;; The codes are read along the property's CodePath (code-path.rkt: resolved once against the model)
-;; when the model fixes its shape, else by the generic navigation.
-(define (code-filter m type property w env)
+;; code-filter-parts : model type code-property codes-value Env -> (values (node -> codes) (codes -> boolean))
+;; how a record's codes at the property are read, and whether codes match the codes value: a value set
+;; by membership, a list of codes by `~`. The codes are read along the property's CodePath
+;; (code-path.rkt: resolved once against the model) when the model fixes its shape, else by the
+;; generic navigation.
+(define (code-filter-parts m type property w env)
   (define steps (string-split property "."))
   (define path (resolve-code-path m (string-append (model-name m) "." type) property))
   (define (codes n)
@@ -795,7 +870,7 @@
     (cond [(cql-obj? w) (lambda (have) (ormap (lambda (c) (in-vocabulary? c w env)) have))]
           [(list? w) (lambda (have) (for*/or ([c (in-list have)] [x (in-list w)]) (code-match? c x)))]
           [else (lambda (_have) #f)]))
-  (lambda (n) (matches? (codes n))))
+  (values codes matches?))
 (define (code-match? c w)
   (for/or ([x (in-list (node-codes w))])
     (and (equal? (cql-code-code c) (cql-code-code x))
@@ -1273,6 +1348,32 @@
         (define r1 (if (eq? ret-distinct #t) (dedup results) results))
         (define r2 (if sort (sort-by-items r1 sort env ev) r1))
         (if scalar-single? (if (pair? r2) (car r2) cql-null) r2)])]))
+
+;; compile-query : … -> Compiled   a query whose one source has no let, relationship, sort or
+;; aggregate (most of what rules write: `X where …`, `X return …`) runs as one loop over the source
+;; with its parts compiled once; any other goes through run-query. The same rows in the same order:
+;; a null source is null, a list source a list, a single value the value its row returns or null.
+(define (compile-query sources lets rels where ret ret-distinct sort agg)
+  (match sources
+    [(list (cons alias src))
+     #:when (and (null? lets) (null? rels) (not sort) (not agg) (not (experiment-off? "QUERY_LOOP")))
+     (define csrc (compile-elm src))
+     (define cwhere (and where (compile-elm where)))
+     (define cret (and ret (compile-elm ret)))
+     (lambda (env)
+       (define s (csrc env))
+       (cond
+         [(cql-null? s) cql-null]
+         [else
+          (define operands (ienv-operands env))
+          (define results
+            (for*/list ([v (in-list (if (list? s) s (list s)))]
+                        [e (in-value (struct-copy ienv env [operands (hash-set operands alias v)]))]
+                        #:when (or (not cwhere) (eq? (cwhere e) #t)))
+              (if cret (cret e) v)))
+          (define r (if (eq? ret-distinct #t) (dedup results) results))
+          (cond [(list? s) r] [(pair? r) (car r)] [else cql-null])]))]
+    [_ (lambda (env) (run-query sources lets rels where ret ret-distinct sort agg env eval-elm/compiled))]))
 
 ;; relationship-holds? : elm-relationship Env -> boolean   with: some related row satisfies such-that ;
 ;; without: none does

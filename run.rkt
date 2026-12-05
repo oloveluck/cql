@@ -28,7 +28,8 @@
          (only-in "value.rkt" current-evaluation-offset model-node? model-node-data)
          (only-in "error.rkt" cql-error? cql-error-string)
          (only-in "model/modelinfo.rkt" model? model-name model-context context-info-type context-info-key-element model-relationships model-subtype?)
-         (only-in "representation.rkt" model-representation record-type-name record->node node-property reference-key)
+         (only-in "representation.rkt" model-representation record-type-name record->node node-property reference-key
+                  json-path-reader)
          (only-in fhir/data-source bundle-resources)
          (only-in "cqm.rkt" cqm-patient-records)
          (only-in fhir/result/result ok? ok-value err-error))
@@ -376,19 +377,34 @@
 ;; patient's (a record of the context class itself, or one that names no patient), else those its
 ;; relationships to the Patient context name.
 ;; patient-reach : model -> (record -> Reach)
-(define (patient-reach m)
+(define (patient-reach m #:read-json? [read-json? #t])
   (define ctx (model-context m "Patient"))
   (define ctype (and ctx (context-info-type ctx)))
   (define local (and ctype (local-name ctype)))
   (define rep (model-representation m))
   (define steps (make-hash))                       ; a relationship's path -> its steps
+  (define (steps-of p) (hash-ref! steps p (lambda () (string-split p "."))))
+  ;; a class's relationship paths read from the JSON, once a class: #f when any path is not one the
+  ;; model fixes the shape of (json-path-reader), and then every record of it is read generically
+  (define readers (make-hash))                     ; class -> (listof reader) | #f
+  (define relationships (make-hash))               ; class -> its paths to the Patient context
+  (define (readers-of type paths)
+    (and read-json?
+         (hash-ref! readers type
+                    (lambda () (let ([rs (for/list ([p (in-list paths)]) (json-path-reader m type (steps-of p)))])
+                                 (and (andmap values rs) rs))))))
+  (define (generic r paths)
+    (for*/list ([p (in-list paths)] [v (in-list (values-at (record->node m r) (steps-of p)))])
+      (if (model-node? v) (model-node-data v) v)))
   (lambda (r)
     (define type (record-type-name m r))
-    (define paths (if type (model-relationships m type "Patient") '()))
-    (define keys (for*/list ([p (in-list paths)]
-                             [v (in-list (values-at (record->node m r) (hash-ref! steps p (lambda () (string-split p ".")))))]
-                             [k (in-value (reference-key rep (if (model-node? v) (model-node-data v) v)))] #:when k)
-                   k))
+    (define paths (if type (hash-ref! relationships type (lambda () (model-relationships m type "Patient"))) '()))
+    (define rs (readers-of type paths))
+    (define found (if rs
+                      (let ([vss (for/list ([rd (in-list rs)]) (rd r))])
+                        (if (memq 'unshaped vss) (generic r paths) (append* vss)))
+                      (generic r paths)))
+    (define keys (for*/list ([v (in-list found)] [k (in-value (reference-key rep v))] #:when k) k))
     (if (or (equal? type ctype) (null? keys))
         'everyone
         (for/list ([k (in-list keys)] #:when (or (not (car k)) (equal? (car k) local))) (cdr k)))))
@@ -609,3 +625,7 @@
   (define r (caching-resolver (lambda (n v) (set! asked (add1 asked)) (and (eq? n 'A) 'library-a))))
   (check-equal? (list (r 'A "1") (r 'A "1") (r 'B "1") (r 'B "1")) '(library-a library-a #f #f))
   (check-equal? asked 2))
+
+;; patient-reach with and without the relationship paths read from the JSON, for the test that holds
+;; the two to the same reach
+(module+ reach (provide patient-reach))

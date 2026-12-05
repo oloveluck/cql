@@ -877,3 +877,12 @@ operators, `if`/`case`. Layers:
   patient 23.2 s -> 0.61 s (38x), the population bench -5%. `CQL_EXPERIMENT_OFF=PROPERTY_CACHE,
   DISPATCH_CACHE` switches the two caches off in a process, so arms are timed in one build. The
   lesson: tiny inputs measure fixed costs and hide per-record ones; the 100x was invisible on MADiE.
+  Round 2 (same day; the next steps the log named): a record's patient references read from its
+  JSON by a reader resolved once per class (representation.rkt `json-path-reader`, run.rkt
+  `patient-reach`, held to the generic reading by `tests/patient-reach-test.rkt`); an index of a
+  class's records by code (interp.rkt `code-groups`, `current-code-index?`; `tests/code-index-test.rkt`
+  holds it to filtering, with a constructed patient whose retrieves match several groups); a
+  single-source query compiled to one loop (`compile-query`); a monomorphic inline cache at each
+  function call site (`site-overload`, `chosen-overload`). `exists` fusion not built (it would skip
+  errors the tree walker raises). Whole patients −19% to −34%, the population bench −6 to −11%.
+  Switches: `CODE_INDEX`, `QUERY_LOOP`, `CALL_SITE_CACHE`.
