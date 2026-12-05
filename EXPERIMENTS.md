@@ -43,6 +43,7 @@ with no name to its caller's frame, so a profile points where to look and the be
 | 10 | **an index of a class's records by code** (`code-groups`: records grouped by their (system, code) pairs at the code property, once a runtime) — indexing by the library's data requirements | each code-filtered retrieve tested every record of its class (~0.75 µs a record); whether a record matches depends only on its pairs, and 48,554 Observations hold a few hundred | every code-filtered retrieve after a class's first: `Creatinine Count` 48 → 0.4 ms, `Low Hemoglobin` 51 → 0.7 ms; building the index costs the first about 15 ms more | yes (`CODE_INDEX`) |
 | 11 | a single-source query compiled to one loop (`compile-query`) | a compiled query handed its parts back to the shared query engine, which made a hash per row, copied it into the environment and found each part's closure again | with 12: `Lab Count` (two nested queries an Observation) 221 → 150 ms; each about half | yes (`QUERY_LOOP`) |
 | 12 | a monomorphic inline cache at each function call site | a call without a signature built a key of its arguments' classes and looked the overload up in a table at every call | see 11 | yes (`CALL_SITE_CACHE`) |
+| 14 | **an element's reading resolved once per class at the Property node** (`node-property-reader`: `class-reader`, `element-reader`, `wrapper`, `system-reader`) | a property read asked the model for the element, then `wrap` ran a regular expression over the type's name to tell a model class from a System type, and a primitive's value was converted after testing its type against ten names; all of that depends only on (class, element) | `Lab Count` 162–192 → 80 ms; the largest patient's rules 375–461 → 320 ms; the population bench 2,571 → 2,176 ms (−15%, faster in 4 of 4 pairs). Held to `read-property` over 12 million reads of every element of the vendored FHIR and QDM records and changed copies (`tests/property-reader-test.rkt`) | yes (`ELEMENT_READER`) |
 | 13 | `exists` fused with its query (stop at the first row that holds) | `exists (X where …)` builds the whole filtered list | not built: what is left in `Lab Count` is reading properties, not building lists, and a fused `exists` would skip errors in later rows that the tree walker raises (the two evaluators must agree) | no (not built) |
 
 **Together** (rows 1, 4, 6, 7 and 8 against the commit before them, three pairs of alternating
@@ -85,9 +86,8 @@ the per-record ones.
 
 ## Next, named
 
-- Reading a property wraps each JSON value as a model node and asks the model for its element
-  (`read-property`, `wrap`, `system-value`): about half of `Lab Count` and most of the first
-  retrieve now. Readers specialised per (class, element) at the Property node, returning System
-  values directly where the element is a primitive, are the candidate.
+- The first retrieve of a class (the largest patient's `Potassium Results`, ~210 ms of its ~320)
+  is scoping 48,554 records to the patient, wrapping each as a node and grouping them by code: the
+  three are separate passes over the same records, and could be one.
 - An evaluation links its libraries and wraps its records afresh; a patient asked several rules in
   succession (decision support at the point of care) pays it each time.

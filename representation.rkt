@@ -58,7 +58,7 @@
 ;;; code in its `code`, `system`, `version` and `display` elements (System.Code's own fields); a class
 ;;; converting to System.Concept holds its codes in its element that is a list of such a class.
 
-(require racket/contract racket/match racket/string racket/list
+(require racket/contract racket/match racket/string racket/list racket/promise
          "model/modelinfo.rkt"
          "value.rkt"
          (only-in fhirpath/decimal parse-decimal)
@@ -217,16 +217,100 @@
   (read-property n name element-of))
 
 ;; node-property-reader : string -> (ModelNode -> CqlValue)   node-property for one element name, with
-;; an inline cache: the element's type for the last (model, class) it read, so a property in a query
-;; (one class, row after row) asks the model once
+;; an inline cache: for the last (model, class) it read, the element's reader resolved once (what the
+;; model says of the element, the JSON keys it is written under, how each value is wrapped or
+;; converted), so a property in a query (one class, row after row) asks the model nothing.
+;; read-property is the reference; tests/property-reader-test.rkt holds the two to the same values.
 (define (node-property-reader name)
-  (define last (vector #f #f #f))                      ; model, class, CType|#f — replaced whole
-  (define (element m type name)
-    (define c last)
-    (if (and (eq? (vector-ref c 0) m) (equal? (vector-ref c 1) type))
-        (vector-ref c 2)
-        (let ([t (element-of m type name)]) (set! last (vector m type t)) t)))
-  (lambda (n) (read-property n name element)))
+  (define last #f)                                     ; ClassReader of the last class read, replaced whole
+  (define (element m type name)                        ; the reference route's cache, when switched off
+    (element-of m type name))
+  (if (getenv-off? "ELEMENT_READER")
+      (lambda (n) (read-property n name element))
+      (lambda (n)
+        (define m (model-node-model n))
+        (define type (model-node-type n))
+        (define c (let ([c last])
+                    (if (and c (eq? (class-reader-model c) m) (equal? (class-reader-type c) type))
+                        c
+                        (let ([c (make-class-reader m type name)]) (set! last c) c))))
+        (define j (model-node-data n))
+        (if (hash? j) ((force-reader (class-reader-object c)) j) ((force-reader (class-reader-scalar c)) j)))))
+(define (getenv-off? name)
+  (let ([v (getenv "CQL_EXPERIMENT_OFF")]) (and v (member name (string-split v ",")) #t)))
+
+;; A ClassReader is (class-reader model type object scalar): how one element is read from a record of
+;; the class written as an object, and from one written as a scalar; each a promise of (json ->
+;; CqlValue), made when first needed (asking the model for the element raises for an element the
+;; model maps, and only when an object is read, as read-property does)
+(struct class-reader (model type object scalar))
+(define (force-reader p) (force p))
+(define (make-class-reader m type name)
+  (define r (model-representation m))
+  (class-reader m type
+                (delay (element-reader m r name (element-of m type name)))
+                (delay (if (equal? name (representation-scalar-element r))
+                           (let ([st (model-element-type m type (representation-scalar-element r))])
+                             (system-reader (if (string? st) st "String") r))
+                           (lambda (j) cql-null)))))
+
+;; element-reader : model rep element CType|#f -> (json-object -> CqlValue)   read-property's cases,
+;; decided once for the element's type
+(define (element-reader m r name t)
+  (define key0 (string->symbol name))
+  (define declared (hash-ref (representation-element-keys r) name '()))
+  (define (key j) (if (null? declared) key0 (element-key r j name)))
+  (match t
+    [#f (define w (wrapper m r "Any"))
+        (lambda (j) (let ([v (hash-ref j (key j) #f)]) (if v (w v) cql-null)))]
+    [(? choice-ctype?)
+     (cond
+       [(eq? (representation-choice r) 'suffixed)
+        (define alternatives (for*/list ([c (in-list (choice-members t))] [k (in-list (choice-keys r name c))])
+                               (cons k (wrapper m r c))))
+        (lambda (j) (or (for/or ([a (in-list alternatives)])
+                          (define v (hash-ref j (car a) #f))
+                          (and v ((cdr a) v)))
+                        cql-null))]
+       [else (lambda (j) (let ([v (hash-ref j (key j) #f)]) (if v (wrap m r (plain-member m r t v) v) cql-null)))])]
+    [(? list-ctype?)
+     (define w (wrapper m r (ctype-element t)))
+     (lambda (j) (let ([v (hash-ref j (key j) #f)])
+                   (cond [(list? v) (for/list ([x (in-list v)]) (w x))]
+                         [v (list (w v))]
+                         [else '()])))]
+    [_ (define w (wrapper m r t))
+       (if (null? declared)
+           (lambda (j) (let ([v (hash-ref j key0 #f)]) (if v (w v) cql-null)))
+           (lambda (j) (let* ([k (key j)] [v (hash-ref j k #f)])
+                         (cond [(and (pair? v) (memq k declared)) (w (car v))]
+                               [(and (null? v) (memq k declared)) cql-null]
+                               [v (w v)]
+                               [else cql-null]))))]))
+
+;; wrapper : model rep CType -> (json -> CqlValue)   wrap for one declared type, what depends only on
+;; the type (a model class or a System type: a regular expression over its name) decided once; a
+;; value naming its own class is read by wrap itself
+(define (wrapper m r t)
+  (define tk (representation-type-key r))
+  (define model-typed? (and (string? t) (model-type-name? t)))
+  (define convert (and (string? t) (not model-typed?) (system-reader t r)))
+  (define any (string-append (model-name m) ".Any"))
+  (lambda (v)
+    (cond [(eq? v 'null) cql-null]
+          [(and tk (hash? v) (hash-ref v tk #f)) (wrap m r t v)]
+          [model-typed? (model-node m t v)]
+          [convert (convert v)]
+          [(and (interval-ctype? t) (hash? v)) (interval-value m r t v)]
+          [else (model-node m any v)])))
+
+;; system-reader : System type rep -> (json -> CqlValue)   system-value for one type; a type it has no
+;; case for (String) reads a scalar as itself, decided here rather than after its ten cases
+(define system-cases '("Boolean" "Integer" "Decimal" "Date" "DateTime" "Time" "Code" "Concept" "Quantity" "Ratio"))
+(define (system-reader st r)
+  (if (member st system-cases)
+      (lambda (v) (system-value st v r))
+      (lambda (v) (cond [(string? v) v] [(number? v) v] [(boolean? v) v] [else cql-null]))))
 
 ;; element-of : model class name -> CType|#f   the element's type, refusing an element the model maps
 (define (element-of m type name)

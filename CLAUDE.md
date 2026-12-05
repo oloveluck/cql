@@ -886,3 +886,8 @@ operators, `if`/`case`. Layers:
   function call site (`site-overload`, `chosen-overload`). `exists` fusion not built (it would skip
   errors the tree walker raises). Whole patients −19% to −34%, the population bench −6 to −11%.
   Switches: `CODE_INDEX`, `QUERY_LOOP`, `CALL_SITE_CACHE`.
+  Then an element's reading resolved once per class at the Property node (representation.rkt
+  `node-property-reader` -> `class-reader`, `element-reader`, `wrapper`, `system-reader`; `wrap`
+  ran a regular expression over every value's type name): the population bench −15%, `Lab Count`
+  −55%; `read-property` stays the reference, `tests/property-reader-test.rkt` holds the two to the
+  same values over 12 million reads of FHIR and QDM records. Switch: `ELEMENT_READER`.
