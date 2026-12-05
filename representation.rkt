@@ -67,6 +67,10 @@
                   moment moment-kind moment-year moment-month moment-day moment-hour moment-minute moment-second
                   moment-frac moment-tzmin moment-prec))
 
+;; node-property-reader : one element's reader, with an inline cache of its type by class. Not under a
+;; contract: the interpreter calls the reader on every read, and an arrow contract on the procedure
+;; it returns would check each call (the reader's argument is a model-node, checked by the caller)
+(provide node-property-reader)
 (provide
  (struct-out representation) (struct-out shapes)
  (contract-out
@@ -77,6 +81,7 @@
   [cql-shapes shapes?]
   [record->node   (->* (model? any/c) ((or/c string? #f)) model-node?)]
   [node-property  (-> model-node? string? any/c)]
+
   [node-property-all (-> model-node? string? any/c)]
   [node-is?       (-> model-node? string? boolean?)]
   [node-codes     (-> any/c (listof cql-code?))]
@@ -153,6 +158,15 @@
   (define r (model-representation m))
   (define n (named-type r j))
   (and n
+       (if (null? (representation-profiles r))
+           ;; no profile rules: the class depends on the name alone, so it is worked out once a name
+           (let ([memo (hash-ref! record-classes m make-hash)])
+             (or (hash-ref memo n #f)
+                 (let ([c (or (model-resolve-type m n) (string-append (model-name m) "." n))]) (hash-set! memo n c) c)))
+           (record-type-name/profiles m r j n))))
+(define record-classes (make-weak-hasheq))   ; model -> (hash type-name -> qualified name)
+(define (record-type-name/profiles m r j n)
+  (and n
        (let ([base (or (model-resolve-type m n) (string-append (model-name m) "." n))])
          (or (for/first ([p (in-list (representation-profiles r))]
                          #:when (let ([present? (present? (hash-ref j (string->symbol (caddr p)) #f))])
@@ -198,6 +212,30 @@
 ;; ---- properties ---------------------------------------------------------------------------------
 ;; node-property : ModelNode string -> CqlValue
 (define (node-property n name)
+  (read-property n name element-of))
+
+;; node-property-reader : string -> (ModelNode -> CqlValue)   node-property for one element name, with
+;; an inline cache: the element's type for the last (model, class) it read, so a property in a query
+;; (one class, row after row) asks the model once
+(define (node-property-reader name)
+  (define last (vector #f #f #f))                      ; model, class, CType|#f — replaced whole
+  (define (element m type name)
+    (define c last)
+    (if (and (eq? (vector-ref c 0) m) (equal? (vector-ref c 1) type))
+        (vector-ref c 2)
+        (let ([t (element-of m type name)]) (set! last (vector m type t)) t)))
+  (lambda (n) (read-property n name element)))
+
+;; element-of : model class name -> CType|#f   the element's type, refusing an element the model maps
+(define (element-of m type name)
+  (define t (model-element-type m type name))
+  (define target (and t (model-element-target m type name)))
+  (when target
+    (error 'cql (format "~a.~a maps to `~a`: element mappings are not supported" type name target)))
+  t)
+
+;; read-property : ModelNode string (model class name -> CType|#f) -> CqlValue
+(define (read-property n name element)
   (define m (model-node-model n))
   (define r (model-representation m))
   (define j (model-node-data n))
@@ -206,10 +244,7 @@
     [(not (hash? j))                                   ; a class written as a scalar: only its scalar element
      (if (equal? name (representation-scalar-element r)) (scalar-value m type j) cql-null)]
     [else
-     (define t (model-element-type m type name))
-     (define target (and t (model-element-target m type name)))
-     (when target
-       (error 'cql (format "~a.~a maps to `~a`: element mappings are not supported" type name target)))
+     (define t (element m type name))
      (define key (element-key r j name))
      (match t
        [#f (let ([v (hash-ref j key #f)]) (if v (wrap m r "Any" v) cql-null))]
@@ -411,14 +446,25 @@
         [else #f]))
 
 ;; ---- references ---------------------------------------------------------------------------------
+;; typed-reference : string -> (cons type id)|#f   `…/Type/id` read by its last two segments: what
+;; #px"(?:^|/)([A-Za-z][A-Za-z0-9]*)/([^/]+)$" matches (scanned, not matched: every record scoped to a
+;; patient reads its references, and the expression was most of that)
+(define (typed-reference ref)
+  (define n (string-length ref))
+  (define j (let loop ([k (sub1 n)]) (cond [(< k 0) #f] [(char=? (string-ref ref k) #\/) k] [else (loop (sub1 k))])))
+  (define i (and j (let loop ([k (sub1 j)]) (cond [(< k 0) -1] [(char=? (string-ref ref k) #\/) k] [else (loop (sub1 k))]))))
+  (define (letter? c) (or (char<=? #\a c #\z) (char<=? #\A c #\Z)))
+  (define (digit? c) (char<=? #\0 c #\9))
+  (and j (< (add1 j) n) (< (add1 i) j)
+       (letter? (string-ref ref (add1 i)))
+       (for/and ([k (in-range (+ i 2) j)]) (let ([c (string-ref ref k)]) (or (letter? c) (digit? c))))
+       (cons (substring ref (add1 i) j) (substring ref (add1 j)))))
 ;; reference-key : rep json -> (cons type|#f key) | #f   the record a value names
 (define (reference-key r v)
   (match (representation-reference r)
     ['typed
      (define ref (cond [(string? v) v] [(hash? v) (let ([x (hash-ref v 'reference #f)]) (and (string? x) x))] [else #f]))
-     (and ref (match (regexp-match #px"(?:^|/)([A-Za-z][A-Za-z0-9]*)/([^/]+)$" ref)
-                [(list _ type id) (cons type id)]
-                [_ (cons #f ref)]))]
+     (and ref (or (typed-reference ref) (cons #f ref)))]
     [_ (cond [(string? v) (cons #f v)]
              [(and (hash? v) (string? (hash-ref v 'id #f))) (cons #f (hash-ref v 'id))]
              [(exact-integer? v) (cons #f (number->string v))]
@@ -448,6 +494,12 @@
   (check-equal? (node-property visit "nothing") cql-null)
   (check-exn #rx"maps to `%parent.text`" (lambda () (node-property visit "note")))
   (check-equal? (reference-key default-representation "p1") (cons #f "p1"))
+  ;; typed-reference is the expression it replaced, over references of every shape
+  (let ([rx #px"(?:^|/)([A-Za-z][A-Za-z0-9]*)/([^/]+)$"])
+    (for ([ref (in-list '("Patient/p1" "http://s/fhir/Patient/p1" "Patient/" "/p1" "p1" "" "/" "//" "Patient//p1"
+                          "1Patient/p1" "Pat-ient/p1" "a/Patient/p1/" "urn:uuid:123" "Patient/p1/_history/2"
+                          "Patient2/x" "Ä/x" "x/Ä/y" "Patient/ p1" "a b/Patient/p"))])
+      (check-equal? (typed-reference ref) (match (regexp-match rx ref) [(list _ t id) (cons t id)] [_ #f]) ref)))
   (check-equal? (reference-key (struct-copy representation default-representation [reference 'typed]) (hasheq 'reference "http://s/fhir/Patient/p1")) (cons "Patient" "p1"))
   (check-true (node-is? visit "Visit"))
   (check-true (node-is? visit "{http://example.org/clinic}Visit"))

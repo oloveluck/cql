@@ -859,3 +859,21 @@ operators, `if`/`case`. Layers:
   resolved when the closure is built, would replace them), a property read through the model at
   every access (a reader per Property node, as CodePaths are per retrieve), and each patient's
   records wrapped as nodes and filtered by code. Together perhaps a third; not a different order.
+
+- **Interpreter experiments** (2026-12-05; `EXPERIMENTS.md`, the research log). The owner: "I still
+  want to apply many of the ideas from programming languages. This is partially for fun and for
+  research." Each technique a hypothesis, a fixed benchmark and a result, kept whether it wins or
+  loses. Two benchmarks: `tests/population-bench.rkt` (MADiE cases, a handful of records a patient:
+  the fixed cost) and `tests/cds-bench/` (decision-support rules, `CdsRules.cql`, over three WHOLE
+  MIMIC patients — 3,398 to 54,427 records; `extract.rkt` makes them, MIMIC is not vendored). Kept:
+  an inline cache on property reads (`step-reader`); a polymorphic inline cache on overload dispatch
+  (`fitting-overload`: FHIRHelpers' implicit conversions carry no signature and tested every
+  overload at every call — 450 µs an Observation); a record's class remembered by its type name and
+  references scanned, not matched (representation.rkt `record-classes`, `typed-reference`, held to
+  the old expression in its test); records partitioned by class once a model (`resources->data`);
+  one `Now()` an evaluation (`runtime-now`: CQL's definition; each library read the clock). Reverted
+  or not built, with the measurements: names as symbols (no difference), binding-time analysis (1 of
+  37 definitions patient-independent), hashed record de-duplication (no pairs to compare). Whole
+  patient 23.2 s -> 0.61 s (38x), the population bench -5%. `CQL_EXPERIMENT_OFF=PROPERTY_CACHE,
+  DISPATCH_CACHE` switches the two caches off in a process, so arms are timed in one build. The
+  lesson: tiny inputs measure fixed costs and hide per-record ones; the 100x was invisible on MADiE.

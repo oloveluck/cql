@@ -274,11 +274,26 @@
 (define (resources->data rs #:patient-context? [ctx? #t])
   (define flat (if (hash? rs) #f (append-map records-in rs)))
   (define memo (make-hash))
+  ;; the records by their class, once a model: class -> (listof (cons position record)), in order
+  (define by-class (make-hasheq))
+  (define (classes-of m)
+    (hash-ref! by-class m
+               (lambda ()
+                 (define h (make-hash))
+                 (for ([r (in-list flat)] [i (in-naturals)])
+                   (define t (record-type-name m r))
+                   (when t (hash-update! h t (lambda (es) (cons (cons i r) es)) '())))
+                 (for/hash ([(t es) (in-hash h)]) (values t (reverse es))))))
   (define (records-of m type)
     (cond [(hash? rs) (hash-ref rs type (hash-ref rs (string->symbol type) '()))]
           [else (define want (string-append (model-name m) "." type))
-                ;; a record of the class or of a subclass (a QDM PositiveX record answers X)
-                (filter (lambda (r) (let ([t (record-type-name m r)]) (and t (or (equal? t want) (model-subtype? m t want))))) flat)]))
+                ;; a record of the class or of a subclass (a QDM PositiveX record answers X), in order
+                (define lists (for/list ([(t es) (in-hash (classes-of m))]
+                                         #:when (or (equal? t want) (model-subtype? m t want)))
+                                es))
+                (map cdr (if (and (pair? lists) (null? (cdr lists)))
+                             (car lists)
+                             (sort (append* lists) < #:key car)))]))
   ;; the patient's key and the test of a record being theirs, once a model (not once a class asked)
   (define contexts (make-hasheq))
   (define (in-context m)

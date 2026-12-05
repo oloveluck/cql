@@ -72,6 +72,12 @@
 (struct ienv (defs operands funcs now lib rt) #:transparent)
 (define (make-ienv #:defs [defs (hash)] #:operands [operands (hash)]) (ienv defs operands (hash) (current-moment) #f #f))
 
+;; experiment-off? : string -> boolean   CQL_EXPERIMENT_OFF names the experiments switched off in this
+;; process (comma-separated), so two arms of one build can be timed one after the other
+(define experiments-off
+  (let ([v (getenv "CQL_EXPERIMENT_OFF")]) (if v (string-split v ",") '())))
+(define (experiment-off? name) (and (member name experiments-off) #t))
+
 ;; ---- runtime libraries (execution over data) ---------------------------------
 ;; A Runtime is what a library runs against: `data` : type-name -> (listof resource jsexpr) (the
 ;; retrieve source, already scoped to the context patient) and `valueset` : url -> (hash (cons system
@@ -89,13 +95,15 @@
 ;; A Vocabulary is (vocabulary members codes): members is (hash (cons system code) -> #t); codes is a
 ;; thunk for the code-only index (code -> #t), built the first time a code without a system is tested.
 ;; A computation that raises stores nothing, so its error recurs exactly as it would uncached.
-(struct runtime (data valueset offset typed retrieves vocabularies)
+(struct runtime (data valueset offset typed retrieves vocabularies now)
   #:constructor-name make-runtime-struct #:omit-define-syntaxes)
 (struct vocabulary (members codes))
 ;; runtime : (type -> resources) (url -> members|#f) offset [#:vocabularies] -> Runtime   with empty
-;; caches, but the vocabularies table given (one shared by runtimes over the same valueset function)
+;; caches, but the vocabularies table given (one shared by runtimes over the same valueset function).
+;; `now` is the evaluation's Now(): read once, so every library of one evaluation sees the same moment
+;; (CQL: Now() is the time the evaluation request started)
 (define (runtime data valueset offset #:vocabularies [vocabularies (make-hash)])
-  (make-runtime-struct data valueset offset (make-hash) (make-hash) vocabularies))
+  (make-runtime-struct data valueset offset (make-hash) (make-hash) vocabularies (current-moment)))
 
 ;; runtime-resources : Runtime model type-name -> (listof ModelNode)   the data's records of a class,
 ;; read as the model's nodes. The data is asked for the class's name and the model (a source that
@@ -170,7 +178,7 @@
     (values (model-url m) m)))
 
 (define (make-rlib lib includes rt overrides)
-  (define now (current-moment))
+  (define now (if rt (runtime-now rt) (current-moment)))
   (match-define (libtables funcs first-funcs def-statements static-terms models param-defs coded) (library-tables lib))
   (define run (elm-runner))   ; the evaluator, chosen once for the library
   (define (env) (ienv defs (hash) first-funcs now rl rt))
@@ -632,9 +640,7 @@
   (define f (or (and (null? (cdr cands)) (car cands))
                 (and sig (hash-ref! (rlib-overloads rl) (cons name sig)
                                     (lambda () (for/first ([c (in-list cands)] #:when (equal? (types c) sig)) c))))
-                (for/first ([c (in-list cands)]
-                            #:when (and (= (length (types c)) (length args)) (andmap value-fits? args (types c))))
-                  c)
+                (fitting-overload cands args types)
                 (fail (format "no overload of ~a fits the arguments" name))))
   (define body (elm-function-def-expression f))
   (when (eq? body 'external) (fail (format "external function ~a has no implementation" name)))
@@ -642,6 +648,22 @@
                             [operands (for/fold ([h (hash)]) ([o (in-list (elm-function-def-operands f))] [a (in-list args)])
                                         (hash-set h (elm-operand-def-name o) a))]))
   (run body env*))
+
+;; fitting-overload : (listof elm-function-def) (listof value) (elm-function-def -> types) -> def|#f
+;; the first overload whose operand types the arguments fit. A call the translator wrote without a
+;; signature (an implicit conversion: FHIRHelpers.ToString has one overload per string type) tested
+;; every overload at every call; when every argument is a record, what fits depends only on their
+;; classes, so the answer is remembered by the candidates and the classes (a polymorphic inline cache)
+(define overload-caches (make-weak-hasheq))
+(define (fitting-overload cands args types)
+  (define (scan) (for/first ([c (in-list cands)]
+                             #:when (and (= (length (types c)) (length args)) (andmap value-fits? args (types c))))
+                   c))
+  (if (and (andmap model-node? args) (not (experiment-off? "DISPATCH_CACHE")))
+      (let ([cache (hash-ref! overload-caches cands make-hash)]
+            [key (map (lambda (a) (cons (model-node-model a) (model-node-type a))) args)])
+        (hash-ref cache key (lambda () (let ([f (scan)]) (when f (hash-set! cache key f)) f))))
+      (scan)))
 
 ;; value-fits? : value type-spec -> boolean   (null fits anything)
 (define (value-fits? v t)
@@ -752,9 +774,12 @@
 
 ;; model-type-ref? : type-name -> boolean   `{url}X` where url is a data model's (not System's)
 (define model-urls (make-weak-hash))
+(define model-type-refs (make-weak-hash))
 (define (model-type-ref? n)
-  (define url (let ([x (regexp-match #rx"^{([^}]*)}" n)]) (and x (cadr x))))
-  (and url (hash-ref! model-urls url (lambda () (and (find-model-by-url url) #t)))))
+  (hash-ref! model-type-refs n
+             (lambda ()
+               (define url (let ([x (regexp-match #rx"^{([^}]*)}" n)]) (and x (cadr x))))
+               (and url (hash-ref! model-urls url (lambda () (and (find-model-by-url url) #t)))))))
 
 ;; code-filter : model type code-property codes-value Env -> (ModelNode -> Boolean)   whether a record's
 ;; codes at the property match the codes value: a value set by membership, a list of codes by `~`.
@@ -1337,9 +1362,17 @@
 ;; the accessor; eval-property builds it per call)
 (define (property-accessor path)
   (if (regexp-match? #rx"[.]" path)
-      (let ([steps (string-split path ".")])
-        (lambda (v) (for/fold ([x v]) ([p (in-list steps)]) (property-step x p))))
-      (lambda (v) (property-step v path))))
+      (let ([steps (map step-reader (string-split path "."))])
+        (lambda (v) (for/fold ([x v]) ([s (in-list steps)]) (s x))))
+      (step-reader path)))
+
+;; step-reader : step -> (CqlValue -> CqlValue)   property-step with the model's element reader made
+;; once for the step (its inline cache lives as long as the accessor: a compiled Property node's)
+(define (step-reader path)
+  (define read (node-property-reader path))
+  (if (experiment-off? "PROPERTY_CACHE")
+      (lambda (v) (property-step v path))
+      (lambda (v) (if (model-node? v) (read v) (property-step v path)))))
 
 ;; property-step : CqlValue step -> CqlValue   one step of a property path
 (define (property-step v path)
