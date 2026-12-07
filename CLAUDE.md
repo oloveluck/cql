@@ -891,3 +891,44 @@ operators, `if`/`case`. Layers:
   ran a regular expression over every value's type name): the population bench −15%, `Lab Count`
   −55%; `read-property` stays the reference, `tests/property-reader-test.rkt` holds the two to the
   same values over 12 million reads of FHIR and QDM records. Switch: `ELEMENT_READER`.
+
+- **A data model derived from a guide's profiles** (2026-12-07; the owner, on the language derived
+  from a guide — `#lang fhir/ig`, the fhir repository: "deriving the cql model could also be
+  valuable"). The reference translator ships a ModelInfo for QI-Core and US Core, each made from
+  the guide's StructureDefinitions by its own tool. `model/guide-package.rkt` (`guide->form package
+  name [#:url]`; `racket -l- cql/model/guide-package <package.tgz> <Name> <out.rktd>`, which
+  `CQL_MODEL_PATH` then finds) does it for ANY guide's package, a published one or an FSH folder
+  packed (`raco fsh <dir> --pack`): a MAPPING model over FHIR; a class for each resource profile
+  (its name without the model's before it, its title as label, its canonical as identifier, FHIR's
+  primary code path and patient relationships for its type, its target the FHIR type); its
+  elements in the profile's order, the extensions it slices first, each by its slice's name
+  (`%parent.extension[url='…']`, through FHIRHelpers where the value converts), each element's
+  type the System type its FHIR type converts to with the conversion as its mapping, a `code`
+  under a required binding a string class named by its value set, a choice sliced by one type
+  that type, a datatype or backbone element the model's class of it (made from FHIR's definition
+  on demand), and after an element its named slices. A profile with no snapshot gets one
+  generated.
+  - **Held to the reference's documents** (`tests/guide-model-test.rkt`; where the package is
+    installed): from US Core 6.1.0, all 49 profile classes of the reference's `uscore-6.1.0`
+    document under the same names, 48 with the same elements in the same order, 1,045 of its 1,071
+    elements with the same type and mapping (1,042 with other US Core versions' packages in
+    context); from QI-Core 6.0.0, 57 of 57 classes, 57 in order, 1,163 of 1,198 elements. What
+    differs is listed in the test by kind: the reference's special cases (a code that may be a
+    value set in the "not done" profiles; a class for a datatype one profile constrains inside;
+    slices below the first level; an extension of another FHIR version nothing here defines), and
+    primary code paths (QI-Core's document has a table of its own, US Core's none).
+  - **One departure, on purpose: a named slice is read as the entries that hold what the slicing
+    tells it by** (`slice-form`, `slice-pins`: the values the slice fixes at its value and pattern
+    discriminators, as conditions of the mapping: `%parent.component[code.coding.system='…',
+    code.coding.code='8480-6']`, `%parent.identifier[system='…']`). The reference filters only a
+    category whose coding is fixed part by part and reads every other slice as the whole element
+    or as nothing (`systolic` has no mapping there). The first cut filtered by everything a slice
+    fixes and read nothing (a unit under a choice is no condition path).
+  - **By use** (the same test; fhir-examples' `examples/guide-language/Diary.cql`): `[HomeReading] R
+    where (R.systolic.value as Quantity) > 130 'mm[Hg]'`, `R.arm`, `Patient.clinicNumber.value`,
+    `B.VSCat` (the one category, where `B.category` holds two).
+  - Named, not done: an element INSIDE an extension read by its slice's name (`Patient.race.text`:
+    the reference's own mapping, `%parent.extension[url='text'].value.value`) reads nothing — the
+    compiler does not apply a mapping whose `%parent` is itself a mapped value; the classes of the
+    guides a guide depends on (the reference's QI-Core document has US Core's vital signs); the
+    workspace does not derive a model from its FSH profiles yet (it makes one from logical models).
