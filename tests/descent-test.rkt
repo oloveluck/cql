@@ -19,8 +19,9 @@
 ;;; the named forms. The test prints, form by form, on how many texts brag's parser answered
 ;;; otherwise. tests/antlr-test.rkt holds the parser in use to cql.g4 itself on those texts.
 ;;;
-;;; A token of a kind the grammar has no rule for (`;`) is refused by brag before it reads
-;;; anything, with no place; of a text that holds one the law asks only that both refuse it.
+;;; A token of a kind the grammar has no rule for (`;`, and CQL 2.0's `#`, `~in` and `~contains`,
+;;; whose forms are not read) is refused by brag's parser where it stands, though the parser in use
+;;; may refuse a token before it; of a text that holds one the law asks only that both refuse it.
 ;;;
 ;;; Working on the parser: brag takes 2 ms and more a text. With CQL_DESCENT_TEST_CACHE naming a
 ;;; directory, brag's answers are kept there between runs (under the grammar file's SHA-1).
@@ -209,13 +210,17 @@
 (define (disagree! t text ours theirs)
   (when dump (write (list (tally-label t) text ours theirs) dump) (newline dump))
   (set-tally-disagreements! t (cons (list text ours theirs) (tally-disagreements t))))
+;; the kinds of token the published grammar has no rule for: `;` (a token so that the parser can
+;; say where it stands), and CQL 2.0's `#`, `~in` and `~contains` (the trial-use forms they begin
+;; are not read: grammar.rkt's head)
+(define no-rule-kinds '(|;| |#| |~in| |~contains|))
 ;; hold! : Tally String tokens -> Void   one text, held to the law
 (define (hold! t text toks)
   (define ours (in-use toks))
   (define theirs (published toks))
   (set-tally-texts! t (add1 (tally-texts t)))
   (cond
-    [(or (eq? theirs 'no-rule) (ormap (lambda (k) (eq? (tok-type k) '|;|)) toks))
+    [(or (eq? theirs 'no-rule) (ormap (lambda (k) (memq (tok-type k) no-rule-kinds)) toks))
      (if (or (pair? ours) (pair? theirs)) (disagree! t text ours theirs) (set-tally-refusals! t (add1 (tally-refusals t))))]
     [(equal? ours theirs) (if (pair? ours)
                               (set-tally-trees! t (add1 (tally-trees t)))

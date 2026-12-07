@@ -38,8 +38,9 @@ jobs:
           raco test support.rkt library.rkt tests/registry-test.rkt run.rkt measure.rkt value.rkt interp/base.rkt interp/temporal.rkt interp/arith.rkt interp/compare.rkt interp/interval.rkt interp.rkt
           raco test tests/elm-corpus-test.rkt tests/measure-test.rkt tests/measure-operation-test.rkt
       # The official grammar as ANTLR reads it: tests/vendor/grammar/cql.g4 (with the fhirpath.g4
-      # it imports), as vendored, given to the ANTLR tool, and its lexer and parser held to the
-      # tokenizer and the parser in use over the test corpus. The jar is pinned by its SHA-256.
+      # it imports) — the grammar HL7 posts with CQL 2.0.0, then 1.5.3's (tests/vendor/grammar/1.5.3)
+      # — as vendored, given to the ANTLR tool, and its lexer and parser held to the tokenizer and
+      # the parser in use over the test corpus. The jar is pinned by its SHA-256.
       # Before it, the tokenizer held to the published token rules.
       - name: The official grammar, given to ANTLR
         run: |

@@ -2,7 +2,10 @@
 
 ;;; lexer.rkt — THE TOKENIZER of CQL: text -> tokens, written by hand.
 ;;;
-;;; The tokens are the ones cql.g4 (tests/vendor/grammar, with the fhirpath.g4 it imports) makes.
+;;; The tokens are the ones cql.g4 makes — the grammar HL7 posts with the specification, CQL 2.0.0
+;;; (tests/vendor/grammar, with the fhirpath.g4 it imports): its keywords, `bind` `conversion`
+;;; `explicit` `extends` `identifier` `implicit` `key` `label` `ordered` `path` `primary` `related`
+;;; `retrievable` `type` among them, and its marks `#`, `~in`, `~contains`.
 ;;; They are published twice: by those grammar files, and as a br-parser-tools lexer
 ;;; (lexer-rules.rkt). Neither is what runs: this module is. It scans the string itself, a
 ;;; character at a time, and cuts a token with one `substring`. tests/lexer-test.rkt holds it to
@@ -27,8 +30,11 @@
 ;;; `/* … */` ends at its first `*/`, and one that does not end is a `/` and a `*`.
 ;;;
 ;;; Where these tokens are NOT the official lexer's (tests/antlr-test.rkt counts each):
-;;;   - `%` is no token here (cql.g4 inherits FHIRPath's external constants, `%name`, which CQL
-;;;     gives no meaning);
+;;;   - `timezone` is a keyword here: CQL 1.3's `timezone from X`, which a published library
+;;;     (FHIRHelpers' ToDate) writes and which the reference translator's grammar keeps "for 1.3
+;;;     compatibility"; neither posted grammar has it (a name there);
+;;;   - `%` is no token here (FHIRPath's external constants, and from 2.0 a term of CQL itself,
+;;;     `%name`, which this parser does not read);
 ;;;   - `;` is a token here, of a kind no rule reads, so that the parser can say where it stands;
 ;;;     the official lexer has no rule for it;
 ;;;   - a string or quoted identifier whose only closing quote is an escaped one (`'abc\'`) is no
@@ -68,7 +74,11 @@
                    "Interval" "List" "Tuple" "Code" "Concept"
                    "year" "month" "week" "day" "hour" "minute" "second" "millisecond"
                    "years" "months" "weeks" "days" "hours" "minutes" "seconds" "milliseconds"
-                   "date" "time" "timezone" "timezoneoffset"))])
+                   "date" "time" "timezone" "timezoneoffset"
+                   ;; the words CQL 2.0 makes keywords (its trial-use forms; each but `ordered` is
+                   ;; also a name wherever cql.g4's keywordIdentifier stands)
+                   "bind" "conversion" "explicit" "extends" "identifier" "implicit" "key" "label"
+                   "ordered" "path" "primary" "related" "retrievable" "type"))])
     (values w (string->symbol w))))
 ;; the keywords of several words, by their first word
 (define compounds
@@ -92,10 +102,11 @@
   (case a
     [(#\.) '|.|] [(#\[) '|[|] [(#\]) '|]|] [(#\() '|(|] [(#\)) '|)|] [(#\,) '|,|] [(#\;) '|;|] [(#\:) ':]
     [(#\{) '|{|] [(#\}) '|}|] [(#\|) '\|] [(#\&) '&] [(#\+) '+] [(#\-) '-] [(#\*) '*] [(#\/) '/] [(#\^) '^]
-    [(#\=) '=] [(#\<) '<] [(#\>) '>] [(#\~) '~]
+    [(#\=) '=] [(#\<) '<] [(#\>) '>] [(#\~) '~] [(#\#) '|#|]
     [else #f]))
 (define mark-texts
-  (for/hasheq ([s (in-list '("<=" ">=" "!=" "!~" "->" "." "[" "]" "(" ")" "," ";" ":" "{" "}" "|" "&" "+" "-" "*" "/" "^" "=" "<" ">" "~"))])
+  (for/hasheq ([s (in-list '("<=" ">=" "!=" "!~" "->" "." "[" "]" "(" ")" "," ";" ":" "{" "}" "|" "&" "+" "-" "*" "/" "^" "=" "<" ">" "~" "#"
+                             "~in" "~contains"))])
     (values (string->symbol s) s)))
 
 (define (digit? c) (and (char? c) (char<=? #\0 c #\9)))
@@ -273,6 +284,11 @@
            (no-token n))]
       [(eqv? c #\@) (loop (cons (temporal i) acc))]
       [(eqv? c #\$) (loop (cons (dollar i) acc))]
+      ;; CQL 2.0's `~in` and `~contains`, wherever the text begins with them (as `or before`)
+      [(and (eqv? c #\~) (for/first ([w (in-list '("~contains" "~in"))]
+                                     #:when (let ([e (+ i (string-length w))]) (and (<= e n) (string=? (substring text i e) w))))
+                           w))
+       => (lambda (w) (loop (cons (token (string->symbol w) w (+ i (string-length w)) #t) acc)))]
       [(two-mark c (at (add1 i))) => (lambda (type) (loop (cons (token type (hash-ref mark-texts type) (+ i 2) #t) acc)))]
       [(eqv? c #\!) (no-token (+ i 2))]
       [(one-mark c) => (lambda (type) (loop (cons (token type (hash-ref mark-texts type) (add1 i) #t) acc)))]
@@ -295,6 +311,9 @@
   (check-equal? (map car (lex "A on or before day of B")) '(IDENTIFIER |on or| before day of IDENTIFIER))
   (check-equal? (map car (lex "on included such  that or beforehand")) '(IDENTIFIER IDENTIFIER IDENTIFIER IDENTIFIER |or before| IDENTIFIER))
   (check-equal? (map car (lex "$this.x <= 3 -> | ;")) '($this |.| IDENTIFIER <= NUMBER -> \| |;|))
+  ;; CQL 2.0's keywords and marks; CQL 1.3's `timezone`
+  (check-equal? (map car (lex "type types #a A ~in B ~inside ~ in ~contains ~cont timezone"))
+                '(type IDENTIFIER |#| IDENTIFIER IDENTIFIER |~in| IDENTIFIER |~in| IDENTIFIER ~ in |~contains| ~ IDENTIFIER timezone))
   ;; where a token stands: a tab moves to the next multiple of 8, `\r\n` is one position
   (check-equal? (map (lambda (t) (list (tok-line t) (tok-column t) (tok-position t) (tok-span t))) (tokenize "a\r\n\tbc 'x\ny'"))
                 '((1 0 1 1) (2 8 4 2) (2 11 7 5)))

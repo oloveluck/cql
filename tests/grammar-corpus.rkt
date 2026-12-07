@@ -55,7 +55,10 @@
     "with" "without" "by" "display" "occurs" "fluent" "Choice"
     "Interval" "List" "Tuple" "Code" "Concept"
     "year" "days" "date" "timezoneoffset" "$this"
-    "<=" ">=" "!=" "!~" "->" "." "[" "]" "(" ")" "," ";" ":" "{" "}" "|" "&" "+" "-" "*" "/" "^" "=" "<" ">" "~"))
+    "bind" "conversion" "explicit" "extends" "identifier" "implicit" "key" "label" "ordered" "path" "primary"
+    "related" "retrievable" "type" "timezone"
+    "<=" ">=" "!=" "!~" "->" "." "[" "]" "(" ")" "," ";" ":" "{" "}" "|" "&" "+" "-" "*" "/" "^" "=" "<" ">" "~"
+    "#" "~in" "~contains"))
 
 ;; token-key : tokens -> String   what a parse depends on: the types and values of the tokens
 (define (token-key toks)
@@ -324,7 +327,37 @@
          (lambda () (pattern '("" "" "exists" "1 +" "not" "{" "A union" "distinct") '("X x" "from X x" "X x, Y y" "from X x, Y y" "[A] a, (B) b" "X x where p")
                              '("" "sort asc" "sort by a" "sort by a desc" "sort by a, b" "sort by a + 1" "sort by if c then d else e" "sort by distinct q"
                                "sort by a asc, b" "return r" "sort by start of p desc")
-                             term-tails expr-tails '("" "" "}" ", Z z" ", 2 }"))))))
+                             term-tails expr-tails '("" "" "}" ", Z z" ", 2 }"))))
+   ;; CQL 2.0: the words it makes keywords, where a name stands and where only an identifier does;
+   ;; its trial-use forms; empty braces; CQL 1.3's `timezone`
+   (form "CQL 2.0's keywords as names, its trial-use forms, 1.3's timezone" 600
+         (lambda () (pattern '("" "" "1 +" "X." "X.y." "exists" "{" "[A:" "[A ->" "from X" "X x where" "sort by" "Tuple {" "A union" "1 as")
+                             '("type" "identifier" "path" "label" "key" "primary" "related" "retrievable" "bind" "conversion"
+                               "implicit" "explicit" "extends" "ordered" "timezone" "X")
+                             '("" "" "()" "(1)" ".x" "x" ": 1" "Integer }" "in \"VS\"]" "]" "from X" "+ 1" "x where p" ", 2 }" "-> T]")
+                             '("" "" "+ 2" ".f()" "= 2"))))
+   (form "CQL 2.0's trial-use expressions and empty braces" 300
+         (lambda () (pattern '("" "" "1 +" "exists" "(" "X x where")
+                             '("A union all B" "A intersect all ordered B" "A except all B" "A | all B" "A union all" "A ~in B"
+                               "A ~contains B" "A ~in day of B" "%x" "%'s'" "% type" "Concept { }" "Concept { } display 'c'"
+                               "Concept { }.codes" "X as Tuple { }" "List<Tuple { }> { }" "Tuple { }" "timezone from X"
+                               "timezone from X + 1" "Concept { Code '1' from \"CS\" }" "A ~ B" "A~in B")
+                             '("" "" ")" "+ 1" "is null" "and C" "}"))))))
+
+;; CQL 2.0's definitions that this parser does not read, and its forms that it does, as libraries
+(define definitions-2.0
+  '("#name" "#name: 'text'" "#a #b: 'c' library L" "library L\n#a" "#" "# 1"
+    "define context Patient of type FHIR.Patient with key { id }" "define context X" "define context"
+    "define type T { a Integer }" "define private type T extends A label X identifier 'i' retrievable primary code path code related to Patient by { subject }"
+    "define public type A.B" "define implicit conversion from A to B using F" "define explicit conversion from A to B using L.F"
+    "define implicit" "include L version '1' called C bind { a: 1 }" "include L bind { }" "include L bind"
+    "concept \"K\": { }" "concept \"K\": { } display 'k'" "concept \"K\": { \"C\" }" "using Lib.Model version '1' called M" "using A.B.C"
+    "using FHIR called F" "using FHIR version '4.0.1'" "define type: 1" "define identifier: 1" "parameter type Integer"
+    "parameter P type" "codesystem label: 'x'" "define function type(a Integer): 1" "define function f(type Integer): type"
+    "define function ordered(): 1" "define function f(ordered Integer): 1" "context type" "define \"A\": X.type.path.label"
+    "define X: [Coverage: type in \"Payer\"] Payer return { code: Payer.type, key: 1 }" "library type version '1'"
+    "include L called type" "define X: X type" "define X: X x let type: 1 return type" "define timezone: 1"
+    "define X: timezone from Y" "define function timezone(): 1" "define X: Y.timezone"))
 
 ;; ---- mutants ------------------------------------------------------------------------------------
 ;; texts that are CQL, each with one token removed, doubled, swapped with its neighbour or
@@ -386,6 +419,7 @@
                 (map (lambda (ws) (string-join ws " ")) (sequences thirty 3)))
          (group (format "every four tokens of ~a kinds, as an expression" (length eleven)) 'expression
                 (map (lambda (ws) (string-join ws " ")) (sequences eleven 4)))
+         (group "CQL 2.0's definitions, as a library" 'flat definitions-2.0)
          (group "every one token, and every two and three definition words, as a library" 'flat
                 (append kind-texts
                         (for*/list ([a (in-list definition-words)] [b (in-list definition-words)]

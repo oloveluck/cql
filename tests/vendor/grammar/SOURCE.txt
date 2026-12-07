@@ -1,23 +1,53 @@
-The official CQL grammar, vendored verbatim.
+The CQL grammar HL7 posts with the specification, vendored verbatim.
 
-  cql.g4       https://raw.githubusercontent.com/cqframework/clinical_quality_language/v3.25.0/Src/grammar/cql.g4
-  fhirpath.g4  https://raw.githubusercontent.com/cqframework/clinical_quality_language/v3.25.0/Src/grammar/fhirpath.g4
-               (cql.g4 imports it: `import fhirpath;`)
+  cql.g4       CQL 2.0.0 — the release HL7 publishes now
+  fhirpath.g4  the FHIRPath grammar cql.g4 imports (`import fhirpath;`): FHIRPath N1, the same file
+               in both releases below
+  1.5.3/       the release before it (CQL 1.5.3, normative): its cql.g4, and the same fhirpath.g4
 
-Repository: https://github.com/cqframework/clinical_quality_language
-Tag:        v3.25.0 (commit cb99267ae13e83d32c907709b2129da0a143a71a, as `git ls-remote` names it)
-Retrieved:  2026-12-07
-License:    Apache-2.0 (the repository's)
-SHA-256:    cql.g4      a7aabb14e1cee7479c888c9e881666ce614b6d2cf523735e108f0d5fda4c6875
-            fhirpath.g4 54324384cb009c51379ab0327dbe6dad67a1ee99a6206c8103f74a8359e90627
+Where they are posted: the specification's grammar page (https://cql.hl7.org/grammar.html, built from
+input/pages/grammar.md) includes `cql/cql.g4` and `cql/fhirpath.g4` and links them raw; the files are
+input/images/cql/cql.g4 and input/images/cql/fhirpath.g4 of the repository the specification is
+built from:
 
-Why this release: the reference translator that wrote the QI-Core corpus's ELM is cql-to-elm 3.25.0
-(tests/vendor/qicore-2024/SOURCE.txt), and these are the grammar files of that release (CQL 1.5,
-"Version 1.5 - Mixed Normative/Trial-Use" in the file's header). v3.18.0 has the same two files
-byte for byte; v3.27.0 adds FHIRPath's external constants (`%name`) to cql.g4.
+Repository: https://github.com/HL7/cql
+  2.0.0:  tag 2.0.0,  commit 2e191f8f2f96892c1c33fdcdf2f1d210f9df201f (2026-07-13)
+          publication-request.json: version 2.0.0, "R2 STU 1", status trial-use, path
+          http://cql.hl7.org/R2 — "no breaking changes"; what is new is marked trial-use
+  1.5.3:  tag v1.5.3, commit 9c8135ad96571ecd1a79da2b4dc30a361d007d96 (2024-11-03)
+          publication-request.json: version 1.5.3, "Normative", path http://cql.hl7.org/N1
+Paths:     input/images/cql/cql.g4, input/images/cql/fhirpath.g4
+Retrieved: 2026-12-07, by cloning the tags (cql.hl7.org is refused by this environment's proxy, and
+           hl7.org/cql answers with a browser challenge, so the pages themselves could not be read
+           here; the files are the ones those pages include)
+License:   HL7's (the repository's LICENSE.md: copyright Health Level Seven International, use
+           governed by HL7's IP Compliance Policy)
+SHA-256:   cql.g4            e2cf524cf5978cf9cbfbb9136354049dc464479e4705242f24421fc3f3c2e794
+           fhirpath.g4       54324384cb009c51379ab0327dbe6dad67a1ee99a6206c8103f74a8359e90627
+           1.5.3/cql.g4      e99dd845d6d68a90c5b59dfb68a6a2bf6c80278321259b7abd205db782b18e12
+           1.5.3/fhirpath.g4 54324384cb009c51379ab0327dbe6dad67a1ee99a6206c8103f74a8359e90627
 
-What uses them: tests/antlr-test.rkt gives the two files, unchanged, to the ANTLR tool (4.13.2,
-with `-Werror`) and holds the lexer and parser it generates to the tokenizer and the parser in use
-(parser/lexer.rkt, parser/descent.rkt). parser/grammar.rkt is a port of cql.g4 to brag and
-parser/lexer-rules.rkt of its token rules; both are read by tests alone. Nothing is added to the
-files: cql.g4's start rule `library` already ends with EOF.
+What it replaced: until 2026-12-07 this directory held the grammar of the reference TRANSLATOR's
+repository (cqframework/clinical_quality_language, tag v3.25.0, Src/grammar/cql.g4, SHA-256
+a7aabb14e1cee7479c888c9e881666ce614b6d2cf523735e108f0d5fda4c6875; its fhirpath.g4 is the one above).
+That file is not the specification's. Against 1.5.3's it differs in three places (diff of the two):
+  - `using qualifiedIdentifier ('version' …)? ('called' localIdentifier)?` where 1.5.3 has
+    `using modelIdentifier ('version' …)?` (2.0 has the translator's form);
+  - `fluentModifier : 'fluent'` as a rule of its own (the same language);
+  - a `timezone` keyword, "1.3 compatibility level only", in the date/time components and in the
+    keyword, keywordIdentifier, obsoleteIdentifier and functionIdentifier lists (neither posted
+    grammar has it).
+2.0 adds to 1.5.3, each marked trial-use where it is new: directives (`#name: 'text'`), definitions
+of a context, a type and a conversion (`define context …`, `define type …`, `define implicit|explicit
+conversion …`), `include … bind { … }`, `~in` and `~contains`, `union|intersect|except all
+[ordered]`, `%name` as a CQL term, an empty concept definition, Concept selector and Tuple type
+(`{ }`), and the keywords bind conversion explicit extends identifier implicit key label ordered path
+primary related retrievable type — names wherever its keywordIdentifier stands, but `ordered`, which
+only a function may be named.
+
+What uses them: tests/antlr-test.rkt gives cql.g4 and fhirpath.g4, unchanged, to the ANTLR tool
+(4.13.2, with `-Werror`) and holds the lexer and parser it generates to the tokenizer and the parser
+in use (parser/lexer.rkt, parser/descent.rkt): 2.0.0 as the gate, then 1.5.3 the same way, each
+difference of a named class. parser/grammar.rkt is a port of cql.g4 to brag and parser/lexer-rules.rkt
+of its token rules; both are read by tests alone. Nothing is added to the files: cql.g4's start rule
+`library` already ends with EOF.

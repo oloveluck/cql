@@ -1157,3 +1157,71 @@ operators, `if`/`case`. Layers:
     `%name` is not read (cql.g4 v3.27.0 adds it to CQL proper); a chunk is still read as several
     definitions (`define X: 5 code "C" …`). A change to the language is made in descent.rkt and
     grammar.rkt; descent-test and antlr-test fail until they agree with each other and with cql.g4.
+
+- **The grammar is the one HL7 posts: CQL 2.0.0** (2026-12-07; the owner: "the cql and fhirpath and
+  other grammars are posted. These should be the same."). The cql.g4 vendored by the entry above came
+  from the reference TRANSLATOR's repository (cqframework v3.25.0), which is not the specification's:
+  against 1.5.3's it reads `using A.B called M`, keeps a `timezone` keyword "for 1.3 compatibility",
+  and makes `fluent` a rule. Now `tests/vendor/grammar/` holds HL7/cql's `input/images/cql/cql.g4` and
+  `fhirpath.g4` (the files the specification's grammar page includes) at tag 2.0.0 (commit 2e191f8,
+  "R2 STU 1", trial-use, "no breaking changes"), and `1.5.3/` the previous release's (tag v1.5.3,
+  9c8135a); fhirpath.g4 is FHIRPath N1, the same file in all three. SOURCE.txt has the commits,
+  SHA-256s, the three differences and what 2.0 adds; cql.hl7.org is refused by this environment's
+  proxy and hl7.org/cql answers with a browser challenge, so the tags were cloned.
+  - **What changed in the parser** (lexer.rkt and lexer-rules.rkt, descent.rkt and grammar.rkt
+    together): 2.0's keywords are keyword tokens — `bind conversion explicit extends identifier
+    implicit key label ordered path primary related retrievable type` — and names wherever 2.0's
+    keywordIdentifier stands (a member, an operand, a tuple element, a code path, a function name);
+    `ordered` is a function's name only (functionIdentifier). `#`, `~in` and `~contains` are tokens
+    (`~in` wherever the text begins with it, as ANTLR's longest match: `~inside` is `~in` `side`).
+    `Concept { }`, `concept "K": { }` and the Tuple type `Tuple { }` are read (no codes, no
+    elements); compile.rkt and the evaluator needed nothing: an empty Concept is a Concept with no
+    codes (`code: []` in the ELM; `Concept { } ~ Concept { }` is false: no code is shared).
+    Checked before adopting the keywords: every `.cql` file of the repository and every suite
+    expression parses to the same AST as at 3b92b75 (a dump of all 196 library texts and 2,161
+    suite texts, byte for byte); the published uses (`ofType(identifier String)` in FHIRHelpers,
+    `Payer.type`, `[Coverage: type in …]`, `EncDRC.type`) are all where 2.0 allows a keyword.
+  - **Kept, named**: CQL 1.3's `timezone` (a keyword here, a name in both posted grammars; FHIRHelpers'
+    `ToDate` writes `timezone from Value`, so it must keep reading). **Not read**, of 2.0's trial-use
+    content: directives, `define context|type|implicit conversion|explicit conversion`, `include …
+    bind`, `~in`/`~contains`, `union|intersect|except all [ordered]`, `%name` (the manual's Limits
+    say so).
+  - **Texts read differently** (the parser at 3b92b75 against this one, over the 100,997 texts of
+    tests/grammar-corpus.rkt): no library definition or suite expression. Now refused, 1,049, each
+    at a word 2.0 makes a keyword where only an identifier stands (an alias, a definition's name:
+    `mod primary < type` was a query aliased `primary`; `define type: 1`; `X.ordered = 2`, where
+    `ordered` can only be called) — 65 to 104 a word — or at `~contains` (81). Now read, 43: an
+    empty Concept (32) or Tuple type (11). Refused with other words or at another token, 1,657 (e.g. at
+    `~contains` where it was at `~`, or past an empty Concept where it was at its `}`).
+  - **tests/antlr-test.rkt**, against both releases (`compare!` per Edition): **2.0.0** — 98,975
+    texts and 70,643 strings of up to three of 41 characters (`#` added), 0 against: same tokens
+    98,554; same nesting 10,885 (6,700 of them the libraries' definitions and the suites'
+    expressions); refused at the same token 85,623; inside ANTLR's lookahead 509; definitions in any
+    order 1,132; `;` 4,163; `%` 4,032 (now a CQL term there); escaped closing quote 3; `timezone-1.3`
+    107 (2 published: FHIRHelpers' ToDate, read here, refused there); and the trial-use forms, the
+    token refused here being where each begins (`trial-use-form`): directive 5, `~in`/`~contains`
+    204, set operator `all` 56, `define context|type|…conversion` 30, `include … bind` 3. **1.5.3**,
+    the same corpus, also held to 0 against (it costs 35 s more, and is clean): 2.0's keywords as
+    names there 1,243, 2.0's marks 4,781, 2.0's forms refused there (`using A.B`/`called`, empty
+    braces: at their token or inside ANTLR's lookahead) 86, `timezone-1.3` 123; same nesting 10,827.
+    `timezone` is compared as an identifier with both (and the 2.0 words with 1.5.3), so a text
+    that holds one is still held to the verdict and nesting; a class is a difference that remains.
+    Each class reports how many published texts are in it; the test checks the corpus meets every
+    class. 80 s for both.
+  - tests/grammar-corpus.rkt: the new kinds of token, two expression groups (2.0's keywords as names
+    and as aliases, its trial-use expressions, empty braces, `timezone`) and a library group (its
+    definitions). tests/descent-test.rkt: 100,997 texts, 11,937 the same tree, 88,856 refused at the
+    same token, 0 against the law, 204 read otherwise by brag's parser (the named forms); `#`, `~in`
+    and `~contains` join `;` as kinds the port has no rule for (both must refuse). tests/lexer-test.rkt:
+    32 characters (`#`), 1,082,400 strings of up to four, 97,811 corpus texts, 0 differ.
+    descent.rkt's and lexer.rkt's test modules have the new cases (72 and 17 checks).
+  - **Planted slips**: `type` left out of the tokenizer's keywords failed lexer-test (474 corpus
+    texts differ) and antlr-test (470 texts, tokens); `Concept { }` reading one token too many
+    failed descent-test (4 of 42 checks, 43 texts in 4 groups) and antlr-test (42 texts). Restored.
+  - **Held**: TCK 1820/1823, ELM 786/803, QI-Core 1938/2144 and 188/190, QDM 559/723, 31/31, 16/26,
+    eCQM 71/76, the evaluators 0 differ (6,206), kept translations 0 of 2,051. `raco test .` with
+    `CQL_ANTLR` set: 1,166 tests pass (antlr-test 20 of them). Tokenizing the 190 `.cql` files: 39
+    -> 38 ms, the least of five (no change).
+  - Left: the trial-use forms above are not implemented (parse, ELM and evaluation each); `%name`
+    likewise; `timezone` stays a keyword (a name in 2.0 where an identifier is required — `define
+    timezone: 1` — is refused here, counted in `timezone-1.3`).

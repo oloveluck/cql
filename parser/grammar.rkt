@@ -1,6 +1,7 @@
 #lang brag
 
-;; CQL's grammar (https://cql.hl7.org/), a port of the official cql.g4 (tests/vendor/grammar) to brag.
+;; CQL's grammar (https://cql.hl7.org/), a port to brag of cql.g4 as HL7 posts it with the
+;; specification (tests/vendor/grammar: CQL 2.0.0, the release published now).
 ;;
 ;; THIS FILE PUBLISHES THE GRAMMAR; IT IS NOT WHAT RUNS. The parser in use is descent.rkt, written
 ;; by hand, a function to a rule of this file. No program loads this module: the tests do
@@ -51,7 +52,14 @@
 ;;
 ;; Read beyond cql.g4, on purpose: definitions in any order (cql.g4 puts using, include,
 ;; codesystem, valueset, code, concept and parameter before the first define or context; a library
-;; is read a definition at a time here). Not read: `%name` (FHIRPath's external constants).
+;; is read a definition at a time here); CQL 1.3's `timezone from X` (a published library writes
+;; it; the reference translator's grammar keeps it, the posted ones do not).
+;; Not read, of what 2.0 adds as trial-use (tests/antlr-test.rkt counts each): directives
+;; (`#name: 'text'`), `define context|type|implicit conversion|explicit conversion …`,
+;; `include … bind { … }`, `~in` and `~contains`, `union|intersect|except all [ordered]`, and
+;; `%name`. Read, as 2.0 reads them: its new keywords as names where keywordIdentifier stands
+;; (`ordered` only as a function's name), an empty concept definition, Concept selector and Tuple
+;; type (`{ }`), and `using` with a qualified name and `called` (1.5.3: a model name alone).
 ;; A retrieve's terminology is any expression, with a code path and a comparator before it or not:
 ;; `[T: a in b]` reads both ways here, and the parser takes cql.g4's (the path a, the comparator,
 ;; and b), as ANTLR does.
@@ -74,7 +82,7 @@ codesystem-def : access-modifier? /"codesystem" identifier /":" STRING version-s
 valueset-def   : access-modifier? /"valueset" identifier /":" STRING version-spec? codesystems-spec?
 codesystems-spec : /"codesystems" /"{" term-ref (/"," term-ref)* /"}"
 code-def       : access-modifier? /"code" identifier /":" STRING /"from" term-ref display-clause?
-concept-def    : access-modifier? /"concept" identifier /":" /"{" term-ref (/"," term-ref)* /"}" display-clause?
+concept-def    : access-modifier? /"concept" identifier /":" /"{" (term-ref (/"," term-ref)*)? /"}" display-clause?
 display-clause : /"display" STRING
 ;; a terminology reference: a local name or Library.name
 term-ref       : identifier | identifier /"." identifier
@@ -93,7 +101,7 @@ func-body      : expr | "external"
 type-specifier : named-type | list-type | interval-type | tuple-type | choice-type
 ;; (qualifier '.')* referentialOrTypeNameIdentifier
 named-type     : (identifier /".")* type-name
-tuple-type     : /"Tuple" /"{" tuple-type-elt (/"," tuple-type-elt)* /"}"
+tuple-type     : /"Tuple" /"{" (tuple-type-elt (/"," tuple-type-elt)*)? /"}"
 tuple-type-elt : ref-id type-specifier
 choice-type    : /"Choice" /"<" type-specifier (/"," type-specifier)* /">"
 interval-type  : /"Interval" /"<" type-specifier /">"
@@ -356,7 +364,7 @@ list-selector       : (/"List" type-arg?)? /"{" list-body? /"}"
 list-body           : expr (/"," expr)*
 type-arg            : /"<" type-specifier /">"
 code-selector       : /"Code" STRING /"from" term-ref display-clause?
-concept-selector    : /"Concept" /"{" code-selector (/"," code-selector)* /"}" display-clause?
+concept-selector    : /"Concept" /"{" (code-selector (/"," code-selector)*)? /"}" display-clause?
 
 literal             : ratio | quantity | LONGNUMBER | STRING | BOOL | DATE | DATETIME | TIME | "null"
 ratio               : quantity /":" quantity
@@ -377,20 +385,22 @@ identifier          : IDENTIFIER
 @type-name          : identifier | kw-id | type-kw
 type-kw             : "Code" | "Concept"
 ;; keywordIdentifier
-kw-id               : "asc" | "ascending" | "by" | "called" | "code" | "codesystem" | "codesystems" | "concept"
-                    | "contains" | "context" | "date" | "default" | "define" | "desc" | "descending" | "display"
-                    | "div" | "end" | "ends" | "except" | "fluent" | "function" | "implies" | "include"
-                    | "includes" | "intersect" | "library" | "meets" | "mod" | "or after" | "or before"
-                    | "or less" | "or more" | "overlaps" | "parameter" | "predecessor" | "private" | "public"
-                    | "start" | "starting" | "starts" | "successor" | "time" | "timezone" | "timezoneoffset"
-                    | "union" | "using" | "valueset" | "version" | "where" | "width" | "xor"
+kw-id               : "asc" | "ascending" | "bind" | "by" | "called" | "code" | "codesystem" | "codesystems"
+                    | "concept" | "contains" | "context" | "conversion" | "date" | "default" | "define" | "desc"
+                    | "descending" | "display" | "div" | "end" | "ends" | "except" | "explicit" | "extends"
+                    | "fluent" | "function" | "identifier" | "implicit" | "implies" | "include" | "includes"
+                    | "intersect" | "key" | "label" | "library" | "meets" | "mod" | "or after" | "or before"
+                    | "or less" | "or more" | "overlaps" | "parameter" | "path" | "predecessor" | "primary"
+                    | "private" | "public" | "related" | "retrievable" | "start" | "starting" | "starts"
+                    | "successor" | "time" | "timezone" | "timezoneoffset" | "type" | "union" | "using"
+                    | "valueset" | "version" | "where" | "width" | "xor"
 ;; functionIdentifier, less the keywordIdentifiers
 fn-kw               : "after" | "aggregate" | "all" | "and" | "as" | "before" | "between" | "case" | "cast"
                     | "Code" | "collapse" | "Concept" | "convert" | "day" | "days" | "difference" | "distinct"
                     | "duration" | "during" | "else" | "exists" | "expand" | BOOL | "flatten" | "from" | "hour"
                     | "hours" | "if" | "in" | "included in" | "Interval" | "is" | "let" | "List" | "maximum"
                     | "millisecond" | "milliseconds" | "minimum" | "minute" | "minutes" | "month" | "months"
-                    | "not" | "null" | "occurs" | "of" | "or" | "per" | "point" | "properly" | "return" | "same"
+                    | "not" | "null" | "occurs" | "of" | "or" | "ordered" | "per" | "point" | "properly" | "return" | "same"
                     | "singleton" | "second" | "seconds" | "sort" | "such that" | "then" | "to" | "Tuple"
                     | "week" | "weeks" | "when" | "with" | "within" | "without" | "year" | "years"
 

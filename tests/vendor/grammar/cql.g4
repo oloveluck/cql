@@ -2,7 +2,7 @@ grammar cql;
 
 /*
  * Clinical Quality Language Grammar Specification
- * Version 1.5 - Mixed Normative/Trial-Use
+ * Version 2.0 - Mixed Normative/Trial-Use
  */
 
 import fhirpath;
@@ -10,6 +10,22 @@ import fhirpath;
 /*
  * Parser Rules
  */
+
+library
+    :
+    directive*
+    libraryDefinition?
+    definition*
+    statement*
+    EOF
+    ;
+
+/*
+ * Note: The directive rule was introduced as trial-use in version 2.0
+ */
+directive
+    : '#' identifier (':' STRING)?
+    ;
 
 definition
     : usingDefinition
@@ -19,14 +35,6 @@ definition
     | codeDefinition
     | conceptDefinition
     | parameterDefinition
-    ;
-
-library
-    :
-    libraryDefinition?
-    definition*
-    statement*
-    EOF
     ;
 
 /*
@@ -42,7 +50,7 @@ usingDefinition
     ;
 
 includeDefinition
-    : 'include' qualifiedIdentifier ('version' versionSpecifier)? ('called' localIdentifier)?
+    : 'include' qualifiedIdentifier ('version' versionSpecifier)? ('called' localIdentifier)? ('bind' tupleSelector)?
     ;
 
 localIdentifier
@@ -83,7 +91,7 @@ codeDefinition
     ;
 
 conceptDefinition
-    : accessModifier? 'concept' identifier ':' '{' codeIdentifier (',' codeIdentifier)* '}' displayClause?
+    : accessModifier? 'concept' identifier ':' '{' (codeIdentifier (',' codeIdentifier)*)? '}' displayClause?
     ;
 
 codeIdentifier
@@ -135,7 +143,7 @@ intervalTypeSpecifier
     ;
 
 tupleTypeSpecifier
-    : 'Tuple' '{' tupleElementDefinition (',' tupleElementDefinition)* '}'
+    : 'Tuple' '{' (tupleElementDefinition (',' tupleElementDefinition)*)? '}'
     ;
 
 tupleElementDefinition
@@ -154,6 +162,9 @@ statement
     : expressionDefinition
     | contextDefinition
     | functionDefinition
+    | contextInfoDefinition
+    | typeInfoDefinition
+    | conversionInfoDefinition
     ;
 
 expressionDefinition
@@ -164,12 +175,8 @@ contextDefinition
     : 'context' (modelIdentifier '.')? identifier
     ;
 
-fluentModifier
-    : 'fluent'
-    ;
-
 functionDefinition
-    : 'define' accessModifier? fluentModifier? 'function' identifierOrFunctionIdentifier '(' (operandDefinition (',' operandDefinition)*)? ')'
+    : 'define' accessModifier? 'fluent'? 'function' identifierOrFunctionIdentifier '(' (operandDefinition (',' operandDefinition)*)? ')'
         ('returns' typeSpecifier)?
         ':' (functionBody | 'external')
     ;
@@ -180,6 +187,66 @@ operandDefinition
 
 functionBody
     : expression
+    ;
+
+qualifiedIdentifierOrFunctionIdentifier
+    : (qualifierExpression '.')* identifierOrFunctionIdentifier
+    ;
+
+/*
+ * Note: The contextInfoDefinition rule was introduced as trial-use in version 2.0
+ */
+contextInfoDefinition
+    : 'define' 'context' identifier 'of' 'type' namedTypeSpecifier 'with' 'key' '{' qualifiedIdentifierOrFunctionIdentifier (',' qualifiedIdentifierOrFunctionIdentifier)* '}'
+    ;
+
+/*
+ * Note: The typeInfoDefinition rule was introduced as trial-use in version 2.0
+ */
+typeInfoDefinition
+    : 'define' accessModifier? 'type' qualifiedIdentifier baseTypeSpecifier? typeElements? typeInfo contextRelationship*
+    ;
+
+/*
+ * Note: The baseTypeSpecifier rule was introduced as trial-use in version 2.0
+ */
+baseTypeSpecifier
+    : 'extends' namedTypeSpecifier
+    ;
+
+/*
+ * Note: The typeElements rule was introduced as trial-use in version 2.0
+ */
+typeElements
+    : '{' typeElementDefinition (',' typeElementDefinition)* '}'
+    ;
+
+/*
+ * Note: The typeElementDefinition rule was introduced as trial-use in version 2.0
+ */
+typeElementDefinition
+    : referentialIdentifier typeSpecifier
+    ;
+
+/*
+ * Note: The typeInfo rule was introduced as trial-use in version 2.0
+ */
+typeInfo
+    : ('label' identifier)? ('identifier' STRING)? 'retrievable'? ('primary' 'code' 'path' simplePath)?
+    ;
+
+/*
+ * Note: The contextRelationship rule was introduced as trial-use in version 2.0
+ */
+contextRelationship
+    : 'related' 'to' qualifiedIdentifier 'by' '{' qualifiedIdentifierOrFunctionIdentifier (',' qualifiedIdentifierOrFunctionIdentifier)* '}'
+    ;
+
+/*
+ * Note: The conversionInfoDefinition rule was introduced as trial-use in version 2.0
+ */
+conversionInfoDefinition
+    : 'define' accessModifier? ('implicit' | 'explicit') 'conversion' 'from' typeSpecifier 'to' typeSpecifier 'using' qualifiedIdentifierOrFunctionIdentifier
     ;
 
 /*
@@ -225,8 +292,14 @@ codePath
     : simplePath
     ;
 
+/*
+ * Note: The ~in and ~contains operators were introduced as trial-use in version 2.0
+ */
 codeComparator
     : 'in'
+    | 'contains'
+    | '~in'
+    | '~contains'
     | '='
     | '~'
     ;
@@ -308,6 +381,9 @@ simpleLiteral
     | NUMBER                                           #simpleNumberLiteral
     ;
 
+/*
+ * Note: The ~in and ~contains operators were introduced as trial-use in version 2.0
+ */
 expression
     : expressionTerm                                                                                #termExpression
     | retrieve                                                                                      #retrieveExpression
@@ -320,11 +396,11 @@ expression
     | expression 'properly'? 'between' expressionTerm 'and' expressionTerm                          #betweenExpression
     | ('duration' 'in')? pluralDateTimePrecision 'between' expressionTerm 'and' expressionTerm      #durationBetweenExpression
     | 'difference' 'in' pluralDateTimePrecision 'between' expressionTerm 'and' expressionTerm       #differenceBetweenExpression
-    | expression ('|' | 'union' | 'intersect' | 'except') expression                                #inFixSetExpression
+    | expression ('|' | 'union' | 'intersect' | 'except') ('all' 'ordered'?)? expression            #inFixSetExpression
     | expression ('<=' | '<' | '>' | '>=') expression                                               #inequalityExpression
     | expression intervalOperatorPhrase expression                                                  #timingExpression
     | expression ('=' | '!=' | '~' | '!~') expression                                               #equalityExpression
-    | expression ('in' | 'contains') dateTimePrecisionSpecifier? expression                         #membershipExpression
+    | expression ('in' | '~in' | 'contains' | '~contains' ) dateTimePrecisionSpecifier? expression  #membershipExpression
     | expression 'and' expression                                                                   #andExpression
     | expression ('or' | 'xor') expression                                                          #orExpression
     | expression 'implies' expression                                                               #impliesExpression
@@ -338,7 +414,6 @@ dateTimeComponent
     : dateTimePrecision
     | 'date'
     | 'time'
-    | 'timezone' // NOTE: 1.3 compatibility level only
     | 'timezoneoffset'
     ;
 
@@ -467,6 +542,10 @@ literal
     | ratio                                                 #ratioLiteral
     ;
 
+externalConstant
+        : '%' ( keywordIdentifier | identifier | STRING )
+        ;
+
 intervalSelector
     : // TODO: Consider this as an alternative syntax for intervals... (would need to be moved up to expression to make it work)
     //expression ( '..' | '*.' | '.*' | '**' ) expression;
@@ -502,7 +581,7 @@ codeSelector
     ;
 
 conceptSelector
-    : 'Concept' '{' codeSelector (',' codeSelector)* '}' displayClause?
+    : 'Concept' '{' (codeSelector (',' codeSelector)*)? '}' displayClause?
     ;
 
 keyword
@@ -515,6 +594,7 @@ keyword
     | 'ascending'
     | 'before'
     | 'between'
+    | 'bind'
     | 'by'
     | 'called'
     | 'case'
@@ -526,8 +606,10 @@ keyword
     | 'collapse'
     | 'concept'
     | 'Concept'
+    | '~contains'
     | 'contains'
     | 'context'
+    | 'conversion'
     | 'convert'
     | 'date'
     | 'day'
@@ -548,6 +630,8 @@ keyword
     | 'except'
     | 'exists'
     | 'expand'
+    | 'explicit'
+    | 'extends'
     | 'false'
     | 'flatten'
     | 'fluent'
@@ -555,8 +639,11 @@ keyword
     | 'function'
     | 'hour'
     | 'hours'
+    | 'identifier'
     | 'if'
+    | 'implicit'
     | 'implies'
+    | '~in'
     | 'in'
     | 'include'
     | 'includes'
@@ -564,6 +651,8 @@ keyword
     | 'intersect'
     | 'Interval'
     | 'is'
+    | 'key'
+    | 'label'
     | 'let'
     | 'library'
     | 'List'
@@ -583,6 +672,7 @@ keyword
     | 'of'
     | 'on or'
     | 'or'
+    | 'ordered'
     | 'or after'
     | 'or before'
     | 'or less'
@@ -590,12 +680,16 @@ keyword
     | 'or on'
     | 'overlaps'
     | 'parameter'
+    | 'path'
     | 'per'
     | 'point'
     | 'predecessor'
+    | 'primary'
     | 'private'
     | 'properly'
     | 'public'
+    | 'related'
+    | 'retrievable'
     | 'return'
     | 'same'
     | 'second'
@@ -609,11 +703,11 @@ keyword
     | 'such that'
     | 'then'
     | 'time'
-    | 'timezone' // NOTE: 1.3 Compatibility level only
     | 'timezoneoffset'
     | 'to'
     | 'true'
     | 'Tuple'
+    | 'type'
     | 'union'
     | 'using'
     | 'valueset'
@@ -711,6 +805,7 @@ reservedWord
 keywordIdentifier
     : 'asc'
     | 'ascending'
+    | 'bind'
     | 'by'
     | 'called'
     | 'code'
@@ -719,6 +814,7 @@ keywordIdentifier
     | 'concept'
     | 'contains'
     | 'context'
+    | 'conversion'
     | 'date'
     | 'default'
     | 'define'
@@ -729,12 +825,18 @@ keywordIdentifier
     | 'end'
     | 'ends'
     | 'except'
+    | 'explicit'
+    | 'extends'
     | 'fluent'
     | 'function'
+    | 'identifier'
+    | 'implicit'
     | 'implies'
     | 'include'
     | 'includes'
     | 'intersect'
+    | 'key'
+    | 'label'
     | 'library'
     | 'meets'
     | 'mod'
@@ -743,17 +845,21 @@ keywordIdentifier
     | 'or less'
     | 'or more'
     | 'overlaps'
+    | 'path'
     | 'parameter'
     | 'predecessor'
+    | 'primary'
     | 'private'
     | 'public'
+    | 'related'
+    | 'retrievable'
     | 'start'
     | 'starting'
     | 'starts'
     | 'successor'
     | 'time'
-    | 'timezone' // NOTE: 1.3 Compatibility Level only
     | 'timezoneoffset'
+    | 'type'
     | 'union'
     | 'using'
     | 'valueset'
@@ -784,7 +890,6 @@ obsoleteIdentifier
     | 'not'
     | 'start'
     | 'time'
-    | 'timezone' // NOTE: 1.3 Compatibility level only
     | 'timezoneoffset'
     | 'version'
     | 'where'
@@ -801,6 +906,7 @@ functionIdentifier
     | 'ascending'
     | 'before'
     | 'between'
+    | 'bind'
     | 'by'
     | 'called'
     | 'case'
@@ -814,6 +920,7 @@ functionIdentifier
     | 'Concept'
     | 'contains'
     | 'context'
+    | 'conversion'
     | 'convert'
     | 'date'
     | 'day'
@@ -834,6 +941,8 @@ functionIdentifier
     | 'except'
     | 'exists'
     | 'expand'
+    | 'explicit'
+    | 'extends'
     | 'false'
     | 'flatten'
     | 'fluent'
@@ -841,7 +950,9 @@ functionIdentifier
     | 'function'
     | 'hour'
     | 'hours'
+    | 'identifier'
     | 'if'
+    | 'implicit'
     | 'implies'
     | 'in'
     | 'include'
@@ -850,6 +961,8 @@ functionIdentifier
     | 'intersect'
     | 'Interval'
     | 'is'
+    | 'key'
+    | 'label'
     | 'let'
     | 'library'
     | 'List'
@@ -868,18 +981,23 @@ functionIdentifier
     | 'occurs'
     | 'of'
     | 'or'
+    | 'ordered'
     | 'or after'
     | 'or before'
     | 'or less'
     | 'or more'
     | 'overlaps'
     | 'parameter'
+    | 'path'
     | 'per'
     | 'point'
     | 'predecessor'
+    | 'primary'
     | 'private'
     | 'properly'
     | 'public'
+    | 'related'
+    | 'retrievable'
     | 'return'
     | 'same'
     | 'singleton'
@@ -893,11 +1011,11 @@ functionIdentifier
     | 'such that'
     | 'then'
     | 'time'
-    | 'timezone' // NOTE: 1.3 Compatibility level only
     | 'timezoneoffset'
     | 'to'
     | 'true'
     | 'Tuple'
+    | 'type'
     | 'union'
     | 'using'
     | 'valueset'

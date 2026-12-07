@@ -9,8 +9,8 @@
 ;;; (tests/grammar-corpus.rkt): every .cql file of the repository whole, every HL7 suite
 ;;; expression and output, every group of generated texts and mutants; the words that make the
 ;;; keywords of several words, every three of them with every kind of space between; EVERY
-;;; string of up to four characters with one character of each kind the rules tell apart (31 of
-;;; them: 954,304 strings), and of up to six over the nine a date, a time and a number turn on
+;;; string of up to four characters with one character of each kind the rules tell apart (32 of
+;;; them: 1,082,400 strings), and of up to six over the nine a date, a time and a number turn on
 ;;; (597,870). And reading CQL, right or
 ;;; wrong, loads neither the published rules nor the lexer generator.
 
@@ -101,10 +101,10 @@
 ;; `-` `+` a zone or `->`, `:` a time, `/` `*` a comment, `!` `=` `<` `>` `~` the marks of two),
 ;; and `(` `,` for the marks of one character that nothing continues; the three quotes and the
 ;; backslash, `@`, `$`; and characters that are no token (`%`, a letter that is not ASCII's, a
-;; form feed). (`_` is read as a letter, and `;` `)` `[` `]` `{` `}` `|` `&` `^` as `(` is: every
-;; string of up to three of all 41 is held to ANTLR's lexer by tests/antlr-test.rkt.)
+;; form feed), and CQL 2.0's `#`. (`_` is read as a letter, and `;` `)` `[` `]` `{` `}` `|` `&` `^` as
+;; `(` is: every string of up to three of all 42 is held to ANTLR's lexer by tests/antlr-test.rkt.)
 (define characters
-  (string->list " \n\r\taTZL1.@-+:'\"`\\/*$!=<>~(,%é\f"))
+  (string->list " \n\r\taTZL1.@-+:'\"`\\/*$!=<>~(,%é\f#"))
 ;; … and the characters a date, a time, a Long and a decimal turn on
 (define temporal-characters (string->list "@T1-:.Z+L"))
 (test-case "every string of up to four characters, one character of each kind"
@@ -125,7 +125,9 @@
   (for ([s (in-list '("a\r\nb" "a\rb\nc" "\ta\t\tb" "'a\r\nb' c" "\"x\ny\" z" "/* a\r\n b */ c" "// a\r\nb" "a // b"
                       "'\\u0041\\n\\t\\'' `a\\`b` \"\\\"\"" "'abc\\'" "\"abc" "@2014-01-25T10:30:00.000+05:00x"
                       "@2014-01T @2014T10 @T1 @T12:3 @T12:30:4 1.x 1..2 2L3 3.L" "$this.x $index $totals $th" "a\f b"
-                      "such that suchthat such\nthat or  before" "😀" "x\r\n\r\n  $y"))])
+                      "such that suchthat such\nthat or  before" "😀" "x\r\n\r\n  $y"
+                      ;; CQL 2.0's `~in` and `~contains`, wherever the text begins with them
+                      "~in ~inx ~ in ~contains ~containsX ~cont ~i !~in ~~in a~in~contains #a #"))])
     (ask! t s))
   (same "places" t))
 

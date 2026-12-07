@@ -3,7 +3,9 @@
 ;;; descent.rkt — THE PARSER of CQL: tokens -> the grammar's tree, by recursive descent, written
 ;;; by hand.
 ;;;
-;;; The grammar it reads is HL7's cql.g4 (tests/vendor/grammar), published here as a brag grammar
+;;; The grammar it reads is HL7's cql.g4 as HL7 posts it, CQL 2.0.0 (tests/vendor/grammar; what of
+;;; 2.0's trial-use content is not read, and the 1.3 `timezone` that is, grammar.rkt's head says),
+;;; published here as a brag grammar
 ;;; (grammar.rkt, a port of it). Neither is what runs: this module is, a function to a rule, each
 ;;; headed by the rule as grammar.rkt writes it. It answers the very datum brag's
 ;;; `parse-to-datum` would (rule names as heads, `/` cuts left out, `@` splices spliced), so the
@@ -216,16 +218,17 @@
 ;; ---- names --------------------------------------------------------------------------------------
 ;; kw-id : cql.g4's keywordIdentifier — the keywords that may be used as names
 (define kw-id-kinds
-  '(asc ascending by called code codesystem codesystems concept contains context date default define desc
-    descending display div end ends except fluent function implies include includes intersect library meets
-    mod |or after| |or before| |or less| |or more| overlaps parameter predecessor private public start starting
-    starts successor time timezone timezoneoffset union using valueset version where width xor))
+  '(asc ascending bind by called code codesystem codesystems concept contains context conversion date default
+    define desc descending display div end ends except explicit extends fluent function identifier implicit
+    implies include includes intersect key label library meets mod |or after| |or before| |or less| |or more|
+    overlaps parameter path predecessor primary private public related retrievable start starting starts
+    successor time timezone timezoneoffset type union using valueset version where width xor))
 ;; fn-kw : cql.g4's functionIdentifier, less the keywordIdentifiers — a function may be named so
 (define fn-kw-kinds
   '(after aggregate all and as before between case cast Code collapse Concept convert day days difference
     distinct duration during else exists expand BOOL flatten from hour hours if in |included in| Interval is
-    let List maximum millisecond milliseconds minimum minute minutes month months not null occurs of or per
-    point properly return same singleton second seconds sort |such that| then to Tuple week weeks when with
+    let List maximum millisecond milliseconds minimum minute minutes month months not null occurs of or ordered
+    per point properly return same singleton second seconds sort |such that| then to Tuple week weeks when with
     within without year years))
 (define precision-kinds '(year month week day hour minute second millisecond))
 (define plural-kinds '(years months weeks days hours minutes seconds milliseconds))
@@ -373,12 +376,12 @@
   (skip! c 'from)
   (define tr (term-ref c))
   `(code-def ,@access ,n ,id ,tr ,@(display-clause? c)))
-;; concept-def : access-modifier? /"concept" identifier /":" /"{" term-ref (/"," term-ref)* /"}" display-clause?
+;; concept-def : access-modifier? /"concept" identifier /":" /"{" (term-ref (/"," term-ref)*)? /"}" display-clause?
 (define (concept-def c access)
   (skip! c 'concept)
   (define n (identifier c))
   (skip! c ':) (skip! c '|{|)
-  (define trs (separated c '|,| term-ref '|}|))
+  (define trs (if (at? c '|}|) (begin (take! c) '()) (separated c '|,| term-ref '|}|)))
   `(concept-def ,@access ,n ,@trs ,@(display-clause? c)))
 ;; term-ref : identifier | identifier /"." identifier
 (define (term-ref c)
@@ -428,9 +431,11 @@
     ,(case (peek-kind c)
        [(Interval) (take! c) `(interval-type ,(type-argument c))]
        [(List) (take! c) `(list-type ,(type-argument c))]
-       ;; tuple-type : /"Tuple" /"{" tuple-type-elt (/"," tuple-type-elt)* /"}"
+       ;; tuple-type : /"Tuple" /"{" (tuple-type-elt (/"," tuple-type-elt)*)? /"}"
        [(Tuple) (take! c) (skip! c '|{|)
-                `(tuple-type ,@(separated c '|,| (lambda (c) (let ([n (ref-id c)]) `(tuple-type-elt ,n ,(type-specifier c)))) '|}|))]
+                `(tuple-type ,@(if (at? c '|}|)
+                                   (begin (take! c) '())
+                                   (separated c '|,| (lambda (c) (let ([n (ref-id c)]) `(tuple-type-elt ,n ,(type-specifier c)))) '|}|)))]
        ;; choice-type : /"Choice" /"<" type-specifier (/"," type-specifier)* /">"
        [(Choice) (take! c) (skip! c '<) `(choice-type ,@(separated c '|,| type-specifier '>))]
        [else (named-type c term?)])))
@@ -1204,7 +1209,7 @@
         (term-ref c)))
   `(code-selector ,code ,system ,@(display-clause? c)))
 ;; concept-primary : concept-selector | an instance of the type Concept
-;; concept-selector : /"Concept" /"{" code-selector (/"," code-selector)* /"}" display-clause?
+;; concept-selector : /"Concept" /"{" (code-selector (/"," code-selector)*)? /"}" display-clause?
 (define (concept-primary c)
   (unless (eq? (peek-kind c 1) '|{|) (refuse c 1))
   (cond
@@ -1212,6 +1217,10 @@
      (define codes (settled c (lambda () (take! c) (take! c)
                                 (separated c '|,| code-selector '|}|))))
      `(concept-selector ,@codes ,@(display-clause? c))]
+    ;; `Concept { }`: no codes (CQL 2.0)
+    [(eq? (peek-kind c 2) '|}|)
+     (take! c) (take! c) (take! c)
+     `(concept-selector ,@(display-clause? c))]
     [else (instance-selector c)]))
 
 ;; case-expr : /"case" expr? case-item+ case-else /"end"
@@ -1320,10 +1329,15 @@
                             ;; a qualifier's dot: what follows it is refused, not the dot
                             ("X is System . . Decimal" 4) ("Concept { Code '1' from A.code" 7)
                             ;; a keyword is a name only where cql.g4's keywordIdentifier lists it
-                            ("in + 1" 0) ("Concept { }" 2)))])
+                            ("in + 1" 0)
+                            ;; CQL 2.0: its new keywords are no alias; its trial-use forms are not read
+                            ("X type" 1) ("A union all B" 2) ("A ~in B" 1) ("Tuple { }" 2)))])
     (check-equal? (D (car text+at)) (cadr text+at) (car text+at)))
   (for ([text (in-list '("X x sort by a in b" "cast duration in days between A and B + 1 as T" "X x return distinct Y y [0]"
-                         "where + 1" "Code '1' from A.code" "minimum A.B.c.f()" "[T: (a) in b]" "1 + 2 is null"))])
+                         "where + 1" "Code '1' from A.code" "minimum A.B.c.f()" "[T: (a) in b]" "1 + 2 is null"
+                         ;; CQL 2.0: an empty Concept and Tuple type; its new keywords as names
+                         "Concept { }" "Concept { } display 'c'" "X as Tuple { }" "Payer.type" "Tuple { identifier: 1 }.identifier.path"
+                         "{ type: 1, key: 2 }" "[Coverage: type in \"Payer\"]" "X.ordered()"))])
     (check-equal? (D text) 'reads text))
   ;; a text with many choices and a mistake after them all is refused, in bounded time
   (define many-choices (string-append (apply string-append (for/list ([_ 40]) "A a where B b return ")) "1 return 2 return 3 )"))

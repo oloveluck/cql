@@ -359,6 +359,15 @@ value set, not those that name a Medication resource by reference. (The referenc
 looks the referenced Medication up.)}
 @item{@bold{@tt{collapse … per}.} The @tt{per} quantity is read and not applied: intervals are merged
 when they overlap or meet.}
+@item{@bold{CQL 2.0's trial-use syntax.} The grammar followed is the one HL7 publishes for CQL 2.0.
+Of what 2.0 adds as trial use, these are not read (each is a parse error): directives
+(@tt{#name: 'text'}), @tt{define context}, @tt{define type} and @tt{define implicit conversion}
+or @tt{explicit conversion}, @tt{include … bind}, @tt{~in} and @tt{~contains},
+@tt{union all} (and @tt{intersect}, @tt{except}, @tt{ordered}), and @tt{%name}. 2.0's new keywords
+(@tt{type}, @tt{identifier}, @tt{path}, @tt{label} …) are names where 2.0 allows one
+(@tt{Coverage.type}), but not as the name of a definition or an alias, and @tt{ordered} only as a
+function's name. An empty @tt{Concept @"{" @"}"} is a Concept with no codes. CQL 1.3's
+@tt{timezone from X}, which FHIRHelpers still writes, is read.}
 @item{@bold{ELM} is written as JSON only, not XML.}]
 
 @section[#:tag "words"]{Words used here}
@@ -394,13 +403,15 @@ produces: 786 of 803 identical for 32 FHIR libraries, 1938 of 2144 for the 98 QI
 the 2024 quality measures.}
 @item{Published measures over their own test patients: 71 of 76 for four FHIR measures, 188 of 190
 for four QI-Core measures; for QDM, all 31 of cqm-execution's own checks.}
-@item{Libraries are tokenized and parsed by hand-written code, for speed. The official grammar,
-HL7's cql.g4, is given to ANTLR in a test, and the lexer and parser ANTLR makes of it must cut
-every text into the same tokens, read exactly the texts this parser reads, refuse the others at
-the same token and nest what they read the same way: over 92,000 texts (every library and suite
-expression the repository holds, generated ones, ones with a token changed) and every string of up
-to three characters. A port of the grammar to brag and of its token rules to a Racket lexer are
-held to the parser and the tokenizer in use the same way.}]
+@item{Libraries are tokenized and parsed by hand-written code, for speed. The grammar HL7 posts
+with the specification, the cql.g4 of CQL 2.0.0, is given to ANTLR in a test, and the lexer and
+parser ANTLR makes of it must cut every text into the same tokens, read exactly the texts this
+parser reads, refuse the others at the same token and nest what they read the same way: over
+98,000 texts (every library and suite expression the repository holds, generated ones, ones with
+a token changed) and every string of up to three characters. Every difference falls in a named,
+counted class (2.0's trial-use forms above, which are not read; the 1.3 @tt{timezone}, which is).
+The same is done with the previous release's grammar, CQL 1.5.3. A port of the grammar to brag and
+of its token rules to a Racket lexer are held to the parser and the tokenizer in use the same way.}]
 
 The repository's @tt{TESTING.md} names every case that differs and why.
 

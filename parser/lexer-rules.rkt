@@ -6,12 +6,13 @@
 ;;; by hand. No program loads this module: tests/lexer-test.rkt does, and holds the two to the
 ;;; same tokens (type, value, line, column, position, span) or the same error, text by text.
 ;;;
-;;; The tokens are cql.g4's (tests/vendor/grammar): each keyword and mark of its parser rules is a
+;;; The tokens are cql.g4's (tests/vendor/grammar: CQL 2.0.0, as HL7 posts it; and `timezone`, CQL
+;;; 1.3's, which a published library writes): each keyword and mark of its parser rules is a
 ;;; token whose TYPE is its own text ("define", "<=", "such that"); a word that is no keyword, a
 ;;; "quoted" and a `delimited` identifier are IDENTIFIER; NUMBER keeps its lexeme; temporal
 ;;; literals, Long numbers and strings are tagged values; true/false are BOOL. Space (blank, tab,
 ;;; return, line feed) and the two kinds of comment are skipped. tests/antlr-test.rkt holds these
-;;; tokens to the official lexer's and names the three places they differ (the header of
+;;; tokens to the official lexer's and names the four places they differ (the header of
 ;;; lexer.rkt).
 
 (require brag/support
@@ -88,7 +89,10 @@
          ;; date and time precisions, and the components `from` takes
          "year" "month" "week" "day" "hour" "minute" "second" "millisecond"
          "years" "months" "weeks" "days" "hours" "minutes" "seconds" "milliseconds"
-         "date" "time" "timezone" "timezoneoffset")
+         "date" "time" "timezone" "timezoneoffset"
+         ;; the words CQL 2.0 makes keywords
+         "bind" "conversion" "explicit" "extends" "identifier" "implicit" "key" "label"
+         "ordered" "path" "primary" "related" "retrievable" "type")
     (token lexeme lexeme)]
 
    ;; $this / $index / $total (cql.g4's termExpression), names like any other
@@ -101,8 +105,8 @@
     (token 'IDENTIFIER (string->symbol (unescape (trim-ends lexeme))))]
 
    ;; multi-char operators before single-char
-   [(:or "<=" ">=" "!=" "!~" "->") (token lexeme lexeme)]
-   [(:or "." "[" "]" "(" ")" "," ";" ":" "{" "}" "|" "&" "+" "-" "*" "/" "^" "=" "<" ">" "~")
+   [(:or "<=" ">=" "!=" "!~" "->" "~in" "~contains") (token lexeme lexeme)]
+   [(:or "." "[" "]" "(" ")" "," ";" ":" "{" "}" "|" "&" "+" "-" "*" "/" "^" "=" "<" ">" "~" "#")
     (token lexeme lexeme)]))
 
 (define (tokenize ip)
