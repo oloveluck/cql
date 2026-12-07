@@ -1044,3 +1044,116 @@ operators, `if`/`case`. Layers:
     definitions, so `define X: 5 code "C" …` goes on into a code definition and a mistake after
     a stray `code` or `concept` is said of the token after it. A change to the language is now
     made twice, in descent.rkt and in grammar.rkt; the test fails until they agree.
+
+- **cql.g4 itself, given to ANTLR; its two levels followed; a tokenizer written by hand**
+  (2026-12-07; the owner: "Antlr and brag are means as ways to publish the grammar and should be
+  shown as equivalent to the faster parser"). Until now brag's port was equal to the official
+  grammar by reading only, and the port departed from it where it mattered (the "Found, left as
+  they are" items above are fixed below).
+  - **The official grammar, vendored** (`tests/vendor/grammar/`: cql.g4 and the fhirpath.g4 it
+    imports, cqframework/clinical_quality_language tag v3.25.0, commit cb99267 — the release of the
+    translator that wrote the QI-Core corpus's ELM; SOURCE.txt). **tests/antlr-test.rkt** gives the
+    two files, unchanged (cql.g4's `library` already ends with EOF), to ANTLR 4.13.2 with `-Werror`,
+    compiles what it generates with `tests/antlr/Check.java` (a bridge that only calls and prints:
+    tokens, the syntax errors, where the first one is and the farthest token looked at, the tree),
+    and decides in Racket. It runs where `CQL_ANTLR` names the jar (java and javac present), else is
+    skipped with a note; the docs workflow fetches the jar from Maven Central pinned by SHA-256 and
+    runs it. Held over tests/grammar-corpus.rkt's 92,465 distinct texts (every library definition,
+    the suites, generated groups, mutants, short sequences) and every string of up to three of 40
+    characters (65,640): the same tokens; the same verdict; the same refused token; and, for a text
+    both read, the same nesting (each ANTLR context covers one node of ours; each operator
+    application, query and clause of ours is an ANTLR context). Every difference is in a named
+    class, counted: `;` (a token here so the parser can say where it stands; none there: 3,914
+    texts), `%` (FHIRPath's external constants there, nothing CQL gives a meaning: 3,784), a quote
+    closed only by an escaped one (ANTLR's rule falls back to reading the backslash: 3),
+    definitions in any order (cql.g4 puts using … parameter before the first define; a library is
+    read a definition at a time here: 1,008), refused inside ANTLR's lookahead (ANTLR reports at
+    the token where the decision it could not make began; ours names the first token no text could
+    hold, which descent-test holds to brag's: 501). The rest: same tokens 92,117, read with the
+    same nesting 10,474, refused at the same token 80,134, character strings 25,679 the same tokens
+    and 32,608 no token at the same character. 0 against. 46 s.
+  - **The grammar follows cql.g4's two levels** (grammar.rkt, descent.rkt and ast.rkt together;
+    the stopped agent's draft, finished and checked here). `expression` and `expressionTerm` are
+    two cascades, lowest binding first as ANTLR reads cql.g4's left-recursive alternatives:
+    implies < or xor < and < in contains < = != ~ !~ < the timing phrases < <= < > >= < | union
+    intersect except < between < not exists < is as, over an expressionTerm, a retrieve, a query,
+    cast, duration/difference between; and + - & < * / div mod < ^ < the prefixes < .member .f()
+    [i], over a term. A form that ends with a whole expression (a query's last clause,
+    if-then-else, distinct/flatten, expand/collapse) is OPEN, and an operator of expressionTerm
+    after one whose last expression does not end in a term (`X is null`, a retrieve, a query) is
+    applied to the whole (-sealed forms: `if a then b else c is null + 1` is `(if … is null) + 1`).
+    The lowering reads a -sealed or -dir node as the form it is a kind of (ast.rkt `canonical`).
+    The draft lowered neither: `sort asc` sorted nothing and 22 QI-Core definitions lost their sort
+    (TCK 1810, QI-Core 1916 until fixed). Also fixed here: a retrieve's terminology is any
+    expression (`[T: (a) in b]`; the draft refused what a path could not begin); the names a
+    retrieve begins with are read a name at a time, as a context's or a type's (`context-ahead?`),
+    so `[ starts.x = 2` is refused at `=`; a qualifier's dot with no name after it is not the token
+    refused (`List<FHIR.>` at `>`); `Code '1' from A.code` in a term is the member `code` of the
+    selector (cql.g4's code system name is an identifier), in a definition or a Concept the token
+    after the dot is refused. The cascade's names in grammar.rkt are cql.g4's: `kw-id` is
+    keywordIdentifier, `fn-kw` functionIdentifier less those, `type-kw` Code and Concept, `unit`
+    a precision, plural or string.
+  - **Texts read differently** (the parser at the last commit against this one, over every text
+    of the corpus): every `.cql` file and every suite expression gives the same AST but `per day`
+    in `expand`/`collapse`, now the quantity `1 'day'` where it was a reference to `day` that
+    compile.rkt turned into that quantity (CumulativeMedicationDuration, 8 suite expressions: the
+    same ELM). Of the generated texts, 218 read otherwise, 1,680 are refused that were read, 1,567
+    are read that were refused, 21,267 refused with other words or at another token. The readings,
+    each cql.g4's (and each nesting held to ANTLR's): `1 + 2 is null` is `(1 + 2) is null` (it was
+    `1 + (2 is null)`); `not X is null` is `not (X is null)` (it was `(not X) is null`), and `not A
+    = B` stays `(not A) = B`; `distinct 1 in X` is `distinct (1 in X)` — distinct, flatten, expand
+    and collapse take a whole expression; `difference in days between A and B + 1` is the
+    difference of A and `B + 1`, `days between A and B is null` is `(days between A and B) is
+    null`; `A before B < C` is `A before (B < C)` (it was `(A before B) < C`: the inequalities bind
+    more tightly than the timing phrases, `=` as before less); `3 days after X between E and Y` is
+    `3 days after (X between E and Y)`; `if c then a else Q q mod 2` is `(if … else Q q) mod 2` (it
+    was the else's `(Q q) mod 2`, which cql.g4 cannot read: a query takes no `mod`). Now refused: a keyword cql.g4's keywordIdentifier does not list, as a name (`in`,
+    `is`, `as`, `from`: `X in + 1` had `in` a name; `define code: 1`); an operator of a term after
+    a retrieve, a query, a cast or an `is` (`[A] + 1`, `X x - 1`, `(X) as T * 2`); `Concept { }`
+    (an instance needs `:` or an element). Now read: the keywords keywordIdentifier lists, as
+    names (`where + 1`, `parameter X define`), a query of several sources before an operator, and
+    the readings above.
+  - **The tokenizer, written by hand** (parser/lexer.rkt; job 2). It scans the string and cuts a
+    token with one `substring`; a Token is its own struct (`tok type val line column position
+    span`), no skipped tokens, so parse.rkt and descent.rkt read a list. The br-parser-tools lexer
+    is `parser/lexer-rules.rkt`, the published token rules, loaded by tests alone.
+    **tests/lexer-test.rkt** holds the two to the same tokens (type, value, line, column,
+    position, span) or the same error at the same place: 91,244 corpus texts, 107,653 sequences of
+    three keyword words with seven kinds of space between, EVERY string of up to four of 31
+    characters (954,304) and of up to six of the nine a date, a time or a number turns on
+    (597,870): 0 differ, 37 s. Reading CQL right or wrong leaves lexer-rules.rkt, br-parser-tools'
+    lexer and brag/support undeclared. The tokens are cql.g4's, and so read otherwise than the
+    old lexer's: a keyword of several words is one token with exactly one blank (`such  that` is
+    two names), and `or before`, `or after`, `or on`, `on or`, `included in` are single tokens
+    like `or less` — matching wherever the text begins with them, as ANTLR's longest match does:
+    `A or onsetDate` is `or on` and `setDate`, refused (it read before; the reference translator
+    refuses it too); letters and digits are ASCII's (`café` is no name); a form feed is no space;
+    backquoted names are read. tests/antlr-test.rkt holds these tokens to ANTLR's lexer.
+  - **tests/descent-test.rkt** reads tests/grammar-corpus.rkt (one place for the texts the three
+    tests share): 94,463 texts, 11,486 the same tree, 82,775 refused at the same token, 0 against
+    the law; on 202 the grammar reads two ways and brag's parser took the other reading (named,
+    counted: a clause after a nested query 124, `per` after nested expand/collapse 31, a dotted
+    type or code-system name or a member 20, `and` after an open term in between's first operand
+    8, `as` in a cast's operand 7, a comma after a sort item, let item or source 9, a retrieve's
+    path or expression 1, start/end after a phrase 1, `return distinct` 1 — there brag's parser
+    refused `X x return distinct Y y [0]` outright: it keeps the reading that ends the return
+    first and does not go back), the parser's tree checked against the grammar file each time.
+    descent.rkt's test module is back (61 checks: refused tokens, readings, bounded returns).
+  - **The returns**: no definition of the libraries goes back to a choice (`current-returns` 0
+    reads all 4,537 the same); the generated texts need at most five. The bound stays at 10,000,
+    for a text built to make every choice wrong.
+  - **Measured** (one machine, the two alternated, the least of five, compiled): the 190 `.cql`
+    files cut into tokens 450 -> 42 ms; parsed (tokens, tree, AST, cold caches) 815 -> 329 ms; a
+    process that parses them all 1.22 -> 0.76 s. `raco test .` 3 min 57 s -> 6 min 1 s (the law
+    asks brag 94,463 texts).
+  - **Held, every floor where it was**: TCK 1820/1823, ELM 786/803, QI-Core 1938/2144 (its test's
+    floor raised from 1932 to what it was) and 188/190, QDM 559/723, 31/31, 16/26, eCQM 71/76, the
+    evaluators 0 differ over 6,206 results, kept translations 0 of 2,051. Suite 1,110 -> 1,131
+    tests. A slip planted in the tokenizer (`3.`
+    read as a number) failed lexer-test (3 of 6 cases; 14,803 texts) and antlr-test (69 texts); one
+    in the parser (between's operands swapped) failed descent-test (11 of 39 checks, 84 texts in 10
+    groups) and antlr-test (84 texts, nesting). Both restored.
+  - Left: cql.g4 reads definitions in order and this parser in any order (said, counted);
+    `%name` is not read (cql.g4 v3.27.0 adds it to CQL proper); a chunk is still read as several
+    definitions (`define X: 5 code "C" …`). A change to the language is made in descent.rkt and
+    grammar.rkt; descent-test and antlr-test fail until they agree with each other and with cql.g4.

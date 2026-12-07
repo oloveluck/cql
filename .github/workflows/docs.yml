@@ -37,6 +37,16 @@ jobs:
           raco cql --tck
           raco test support.rkt library.rkt tests/registry-test.rkt run.rkt measure.rkt value.rkt interp/base.rkt interp/temporal.rkt interp/arith.rkt interp/compare.rkt interp/interval.rkt interp.rkt
           raco test tests/elm-corpus-test.rkt tests/measure-test.rkt tests/measure-operation-test.rkt
+      # The official grammar as ANTLR reads it: tests/vendor/grammar/cql.g4 (with the fhirpath.g4
+      # it imports), as vendored, given to the ANTLR tool, and its lexer and parser held to the
+      # tokenizer and the parser in use over the test corpus. The jar is pinned by its SHA-256.
+      # Before it, the tokenizer held to the published token rules.
+      - name: The official grammar, given to ANTLR
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/antlr.jar" https://repo1.maven.org/maven2/org/antlr/antlr4/4.13.2/antlr4-4.13.2-complete.jar
+          echo "eae2dfa119a64327444672aff63e9ec35a20180dc5b8090b7a6ab85125df4d76  $RUNNER_TEMP/antlr.jar" | sha256sum -c -
+          raco test tests/lexer-test.rkt
+          CQL_ANTLR="$RUNNER_TEMP/antlr.jar" raco test tests/antlr-test.rkt
       - name: Build the documentation
         run: |
           raco scribble +m --html --dest site --dest-name index.html --redirect-main https://docs.racket-lang.org/ ++style scribblings/manual.css scribblings/cql.scrbl

@@ -390,14 +390,17 @@ Against published work, not only its own examples:
 @item{HL7's CQL test suite: 1820 of 1823 expressions give the expected value. The three that do not
 are places where the suite disagrees with itself.}
 @item{Published libraries, compared definition by definition with the ELM the reference translator
-produces: 786 of 803 identical for 32 FHIR libraries, 1932 of 2144 for the 98 QI-Core libraries of
+produces: 786 of 803 identical for 32 FHIR libraries, 1938 of 2144 for the 98 QI-Core libraries of
 the 2024 quality measures.}
 @item{Published measures over their own test patients: 71 of 76 for four FHIR measures, 188 of 190
 for four QI-Core measures; for QDM, all 31 of cqm-execution's own checks.}
-@item{Libraries are read by a hand-written parser, for speed. The parser generated from the grammar
-(a port of the published cql.g4) is kept as the reference: it reports every syntax error, reads
-the few texts the grammar allows two readings of, and a test requires both to read every library
-and suite expression the repository holds, and thousands of generated ones, to the same result.}]
+@item{Libraries are tokenized and parsed by hand-written code, for speed. The official grammar,
+HL7's cql.g4, is given to ANTLR in a test, and the lexer and parser ANTLR makes of it must cut
+every text into the same tokens, read exactly the texts this parser reads, refuse the others at
+the same token and nest what they read the same way: over 92,000 texts (every library and suite
+expression the repository holds, generated ones, ones with a token changed) and every string of up
+to three characters. A port of the grammar to brag and of its token rules to a Racket lexer are
+held to the parser and the tokenizer in use the same way.}]
 
 The repository's @tt{TESTING.md} names every case that differs and why.
 

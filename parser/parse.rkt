@@ -2,19 +2,18 @@
 
 ;;; parse.rkt — the CQL parse API: string -> Result<AST>.
 ;;;
-;;; text -> tokens (lexer.rkt) -> the grammar's datum (descent.rkt, THE parser, written by hand)
-;;; -> compact prefab AST (ast.rkt's `lower`). The brag grammar (grammar.rkt, a port of cql.g4)
-;;; publishes what the parser reads; it is loaded by the tests alone, which hold the two to one
-;;; answer (the `grammar-tree` submodule below is the published grammar's side of that).
+;;; text -> tokens (lexer.rkt, THE tokenizer, written by hand) -> the grammar's datum (descent.rkt,
+;;; THE parser, written by hand) -> compact prefab AST (ast.rkt's `lower`). The published forms —
+;;; the official cql.g4 (tests/vendor/grammar), its port to brag (grammar.rkt) and the token rules
+;;; (lexer-rules.rkt) — are loaded by the tests alone, which hold them to what runs (the
+;;; `grammar-tree` submodule below is the brag grammar's side of that).
 ;;; `parse-cql` reads a whole library; `parse-cql-expr` reads a single bare expression (used by the
 ;;; conformance harness on cql-tests `<expression>` fragments). A text that is no CQL is returned
 ;;; as (err (cql-error 'parse …)): the parser says which token it refuses, and the diagnostic is
 ;;; made of that. Results are memoized (prefab ASTs are immutable, so sharing is safe).
 
-(require racket/contract
-         "lexer.rkt"
-         (only-in brag/support srcloc-token? srcloc-token-token srcloc-token-srcloc token-struct? token-struct-type
-                  token-struct-skip? token-struct-val)
+(require racket/contract racket/port
+         (only-in "lexer.rkt" tokenize tok? tok-type tok-val tok-line tok-column tok-position tok-span)
          "ast.rkt"
          (only-in "descent.rkt" descend-library refused? refused-at)
          (only-in "../error.rkt" cql-error)
@@ -27,9 +26,9 @@
   ;; (ok cql-library) | (err cql-error) — a parse error carries its diagnostic (positions in `source`)
   [parse-cql      (->* (string?) (#:source (or/c string? path? #f)) (or/c ok? err?))]
   [parse-cql-expr (-> string? (or/c ok? err?))]   ; (ok expr-AST)   | (err cql-error)
-  ;; definition-chunks : input-port -> (listof (listof token))   a library's text, split before
-  ;; each definition (below)
-  [definition-chunks (-> input-port? (listof list?))]))
+  ;; definition-chunks : text -> (listof (listof Token))   a library's text, split before each
+  ;; definition (below)
+  [definition-chunks (-> (or/c string? input-port?) (listof list?))]))
 
 ;; a bare expression is parsed as the body of this throwaway definition
 (define expr-prefix "define __expr__: ")
@@ -57,42 +56,36 @@
               (hash-set! table key v)
               v)))
 
-;; A Refusal is what a chunk that is no CQL raises: the index, among the tokens the grammar
-;; reads (space and comments left out), of the one refused; their number when the chunk ends
-;; where more is needed
+;; A Refusal is what a chunk that is no CQL raises: the index of the token refused; the number
+;; of tokens when the chunk ends where more is needed
 (struct exn:fail:refusal exn:fail (at))
-;; read-datum : tokens -> Datum   the grammar's datum for these tokens (skipped ones included or
-;; not); raises the Refusal when they are no CQL
+;; read-datum : tokens -> Datum   the grammar's datum for these tokens; raises the Refusal when
+;; they are no CQL
 (define (read-datum toks)
-  (define answer (descend-library (real-tokens toks)))
+  (define answer (descend-library toks))
   (if (refused? answer)
       (raise (exn:fail:refusal "the tokens are no CQL" (current-continuation-marks) (refused-at answer)))
       answer))
-;; real-tokens : tokens -> (listof token-struct)   the tokens the grammar reads
-(define (real-tokens toks)
-  (for*/list ([t (in-list toks)] [k (in-value (probe-token t))] #:when k) k))
 
 (define (parse-cql str #:source [source #f])
   (cached lib-cache (cons str source) lib-cache-limit
           (lambda ()
             (with-handlers ([exn:fail? (lambda (e) (failure (exn->diagnostic e 'cql #:source source)))])
               (ok (merge-libraries
-                   (for/list ([chunk (in-list (definition-chunks (open-input-string str)))])
+                   (for/list ([chunk (in-list (definition-chunks str))])
                      (with-handlers ([exn:fail? (lambda (e) (raise (chunk-failure e chunk source)))])
                        (located (parsed-chunk chunk) chunk source)))))))))
 
 ;; ---- one definition's tokens -> its AST, parsed once -----------------------------------------
-;; A ChunkKey is (listof (cons token-type token-value)): a chunk's tokens without their positions and
-;; without the skipped ones (space, comments). What a chunk parses to depends on nothing else —
-;; positions go to diagnostics, and a parse that fails raises and is not kept — so a definition met
-;; again is not parsed again: the same library under another source name, an `include` or a value
-;; set declared by a hundred libraries, FHIRHelpers 4.0.1's functions in FHIRHelpers 4.4.000, and
-;; every definition of a document but the one being edited (of the 5,001 definitions of the QI-Core
-;; corpus 1,896 repeat an earlier one).
+;; A ChunkKey is (listof (cons token-type token-value)): a chunk's tokens without their positions.
+;; What a chunk parses to depends on nothing else — positions go to diagnostics, and a parse that
+;; fails raises and is not kept — so a definition met again is not parsed again: the same library
+;; under another source name, an `include` or a value set declared by a hundred libraries,
+;; FHIRHelpers 4.0.1's functions in FHIRHelpers 4.4.000, and every definition of a document but the
+;; one being edited (of the 5,001 definitions of the QI-Core corpus 1,896 repeat an earlier one).
 ;; chunk-key : tokens -> ChunkKey
 (define (chunk-key chunk)
-  (for*/list ([t (in-list chunk)] [k (in-value (probe-token t))] #:when k)
-    (cons (token-struct-type k) (token-struct-val k))))
+  (for/list ([t (in-list chunk)]) (cons (tok-type t) (tok-val t))))
 ;; parsed-chunk : tokens -> cql-library   the chunk's definitions: fresh definition structs (each use
 ;; attaches its own position to them) over the cached, immutable bodies
 (define (parsed-chunk chunk)
@@ -107,71 +100,63 @@
 ;; located : cql-library tokens source -> cql-library   each definition remembers where it starts
 ;; (fhir/diagnostic attach-loc!) so translation errors can point at it
 (define (located lib chunk source)
-  (define first (for/first ([t (in-list chunk)] #:when (probe-token t)) t))
-  (when (and first (srcloc-token? first))
-    (define l (token-loc first source))
+  (when (pair? chunk)
+    (define l (token-loc (car chunk) source))
     (for ([d (in-list (cql-library-defs lib))]) (attach-loc! d l)))
   lib)
-;; token-loc : srcloc-token source -> loc   where a token stands (1-based line and column)
+;; token-loc : Token source -> loc   where a token stands (1-based line and column)
 (define (token-loc t source)
-  (define sl (srcloc-token-srcloc t))
   (loc (and source (if (path? source) (path->string source) source))
-       (srcloc-line sl) (and (srcloc-column sl) (add1 (srcloc-column sl))) (srcloc-position sl) (srcloc-span sl)))
+       (tok-line t) (add1 (tok-column t)) (tok-position t) (tok-span t)))
 ;; chunk-failure : exn tokens source -> exn:fail:diagnostic   positioned: at the token refused,
-;; "the definition ends after …" at the last one when the chunk ends where more is needed; a bare
-;; unit (`5 mg`) at the word
+;; "the definition ends after …" at the last one when the chunk ends where more is needed
 (define (chunk-failure e chunk source)
   (define d
     (cond [(exn:fail:refusal? e) (refusal (exn:fail:refusal-at e) chunk source "definition")]
-          [(and (exn:fail:bare-unit? e) (bare-unit-token chunk (exn:fail:bare-unit-number e) (exn:fail:bare-unit-unit e)))
-           => (lambda (t) (diagnostic 'cql 'parse 'error (exn-message e) (token-loc t source)))]
           [else (exn->diagnostic e 'cql #:source source)]))
   (exn:fail:diagnostic (diagnostic->string d) (current-continuation-marks) d))
 ;; refusal : index tokens source unit -> diagnostic   "unexpected `)`" at the token that cannot
-;; stand where it does; "the <unit> ends after `+`", at the last token, when the text ends too soon
+;; stand where it does; "the <unit> ends after `+`", at the last token, when the text ends too
+;; soon; a word after a number (`5 mg`: a unit that is no calendar word) says how a unit is written
 (define (refusal at toks source unit)
-  (define real (filter probe-token toks))
-  (define end? (>= at (length real)))
-  (define t (list-ref real (if end? (sub1 (length real)) at)))
-  (define k (probe-token t))
-  (refusal-diagnostic 'cql (token-struct-type k) (token-struct-val k) (and (srcloc-token? t) (token-loc t source))
-                      #:end? end? #:unit unit))
-;; bare-unit-token : tokens number-lexeme word -> srcloc-token|#f   the word directly after that number
-(define (bare-unit-token chunk number unit)
-  (define real (filter (lambda (t) (and (srcloc-token? t) (probe-token t))) chunk))
-  (for/first ([n (in-list real)] [u (in-list (if (pair? real) (cdr real) '()))]
-              #:when (and (eq? (token-struct-type (probe-token n)) 'NUMBER) (equal? (token-struct-val (probe-token n)) number)
-                          (eq? (token-struct-type (probe-token u)) 'IDENTIFIER)
-                          (equal? (format "~a" (token-struct-val (probe-token u))) unit)))
-    u))
+  (define end? (>= at (length toks)))
+  (define t (list-ref toks (if end? (sub1 (length toks)) at)))
+  (define before (and (not end?) (> at 0) (list-ref toks (sub1 at))))
+  (cond
+    [(and before (eq? (tok-type t) 'IDENTIFIER) (eq? (tok-type before) 'NUMBER))
+     (diagnostic 'cql 'parse 'error
+                 (format "a quantity's unit is written in quotes: ~a '~a' (only the calendar words — years, months, … milliseconds — are written bare)"
+                         (tok-val before) (tok-val t))
+                 (token-loc t source))]
+    [else
+     (refusal-diagnostic 'cql (tok-type t) (shown-value t) (token-loc t source) #:end? end? #:unit unit)]))
+;; shown-value : Token -> Any   a token's value as a message quotes it (a literal as its text)
+(define (shown-value t)
+  (define v (tok-val t))
+  (cond [(boolean? v) (if v "true" "false")]
+        [(date-lit? v) (string-append "@" (date-lit-str v))]
+        [(datetime-lit? v) (string-append "@" (datetime-lit-str v))]
+        [(time-lit? v) (string-append "@T" (time-lit-str v))]
+        [(long-lit? v) (string-append (long-lit-lexeme v) "L")]
+        [else v]))
 
 ;; A library is a sequence of definitions, and is read DEFINITION BY DEFINITION: a chunk is what
 ;; the parser is given, what the cache keeps (a definition met again is not read again) and what
-;; an error is said of ("the definition ends after …"). The token stream splits before every
-;; definition keyword in column 0 (where every
-;; real-world library starts its definitions; continuation lines are indented). Each chunk is a
-;; valid library on its own; tokens keep their original source locations, so errors still point
-;; into the file.
+;; an error is said of ("the definition ends after …"). The tokens split before every definition
+;; keyword in column 0 (where every real-world library starts its definitions; continuation lines
+;; are indented). Each chunk is a valid library on its own; tokens keep their places in the text,
+;; so errors still point into the file.
 (define definition-starts
   '(library using include codesystem valueset code concept parameter context define public private))
-;; definition-chunks : input-port -> (listof (listof token))
+;; definition-chunks : text -> (listof (listof Token))
 (define (definition-chunks in)
-  (define next (tokenize in))
-  (let loop ([cur '()] [acc '()])
-    (define t (next))
+  (let loop ([toks (tokenize (if (string? in) in (port->string in)))] [cur '()] [acc '()])
     (cond
-      [(void? t) (reverse (if (null? cur) acc (cons (reverse cur) acc)))]
-      [(and (pair? cur) (definition-start? t)) (loop (list t) (cons (reverse cur) acc))]
-      [else (loop (cons t cur) acc)])))
+      [(null? toks) (reverse (if (null? cur) acc (cons (reverse cur) acc)))]
+      [(and (pair? cur) (definition-start? (car toks))) (loop (cdr toks) (list (car toks)) (cons (reverse cur) acc))]
+      [else (loop (cdr toks) (cons (car toks) cur) acc)])))
 (define (definition-start? t)
-  (and (srcloc-token? t)
-       (eqv? (srcloc-column (srcloc-token-srcloc t)) 0)
-       (let ([tok (srcloc-token-token t)])
-         (and (token-struct? tok) (memq (token-struct-type tok) definition-starts) #t))))
-;; probe-token : token|srcloc-token -> token-struct|#f   (skip tokens excluded)
-(define (probe-token t)
-  (define k (if (srcloc-token? t) (srcloc-token-token t) t))
-  (and (token-struct? k) (not (token-struct-skip? k)) k))
+  (and (eqv? (tok-column t) 0) (memq (tok-type t) definition-starts) #t))
 ;; merge-libraries : (listof cql-library) -> cql-library   the header's id/version, all definitions
 (define (merge-libraries libs)
   (define head (for/first ([l (in-list libs)] #:when (cql-library-id l)) l))
@@ -197,8 +182,8 @@
   (cached expr-cache str expr-cache-limit
           (lambda ()
             (with-handlers ([exn:fail? (lambda (e) (failure (without-prefix (exn->diagnostic e 'cql))))])
-              (define toks (all-tokens (string-append expr-prefix str)))
-              (define answer (descend-library (real-tokens toks)))
+              (define toks (tokenize (string-append expr-prefix str)))
+              (define answer (descend-library toks))
               (cond
                 [(refused? answer) (failure (expression-refusal (refused-at answer) toks))]
                 [else
@@ -206,15 +191,11 @@
                  (cond
                    [(and (pair? defs) (cql-def? (car defs))) (ok (cql-def-body (car defs)))]
                    [else (err (cql-error 'parse "expected a single expression"))])])))))
-;; all-tokens : string -> tokens   a text's tokens (raises where it has text that is no token)
-(define (all-tokens text)
-  (define next (tokenize (open-input-string text)))
-  (let loop () (let ([t (next)]) (if (void? t) '() (cons t (loop))))))
-(define prefix-tokens (length (filter probe-token (all-tokens expr-prefix))))
+(define prefix-tokens (length (tokenize expr-prefix)))
 ;; expression-refusal : index tokens -> diagnostic   as `refusal`, of an expression; a text with no
 ;; token in it is said to be empty
 (define (expression-refusal at toks)
-  (if (= (length (filter probe-token toks)) prefix-tokens)
+  (if (= (length toks) prefix-tokens)
       (diagnostic 'cql 'parse 'error "the expression is empty" #f)
       (without-prefix (refusal at toks #f "expression"))))
 
@@ -372,6 +353,34 @@
                 "t.cql:5:5: cql parse error: a quantity's unit is written in quotes: 5 'mg' (only the calendar words — years, months, … milliseconds — are written bare)")
   (check-regexp-match #rx"a quantity's unit is written in quotes: 2.5 'mL'" (cql-error-string (err-error (parse-cql-expr "2.5 mL"))))
 
+  ;; ---- cql.g4's two levels: `expression` over `expressionTerm` (2026-12-07) ---------------------
+  ;; `is null`, `is T`, `as T` take the whole term before them
+  (check-equal? (P "1 + 2 is null") (cql-call #f 'IsNull (list (cql-binop '+ (cql-lit 1) (cql-lit 2)))))
+  (check-equal? (P "X ^ 2 as Integer") (cql-typeop 'as (cql-binop '^ (cql-ref 'X) (cql-lit 2)) (named-type 'Integer)))
+  ;; the operands of `between … and …` are expressionTerms: `B + 1` is the second
+  (check-equal? (P "difference in days between A and B + 1")
+                (cql-between 'difference 'days (cql-ref 'A) (cql-binop '+ (cql-ref 'B) (cql-lit 1))))
+  (check-equal? (P "days between A and B + 1") (cql-between 'duration 'days (cql-ref 'A) (cql-binop '+ (cql-ref 'B) (cql-lit 1))))
+  (check-equal? (P "days between A and B is null") (cql-call #f 'IsNull (list (cql-between 'duration 'days (cql-ref 'A) (cql-ref 'B)))))
+  ;; not and exists over an expression and its `is`; distinct over a whole expression
+  (check-equal? (P "not X is null") (cql-unop 'not (cql-call #f 'IsNull (list (cql-ref 'X)))))
+  (check-equal? (P "not A = B") (cql-binop '= (cql-unop 'not (cql-ref 'A)) (cql-ref 'B)))
+  (check-equal? (P "distinct X is null") (cql-call #f 'Distinct (list (cql-call #f 'IsNull (list (cql-ref 'X))))))
+  ;; the inequalities bind more tightly than the timing phrases, which bind more tightly than `=`
+  (check-equal? (P "A before B < C") (cql-timing 'before #f (cql-ref 'A) (cql-binop '< (cql-ref 'B) (cql-ref 'C))))
+  (check-equal? (P "A = B before C") (cql-binop '= (cql-ref 'A) (cql-timing 'before #f (cql-ref 'B) (cql-ref 'C))))
+  ;; a type's or code system's dotted name, then a member: `minimum A.B` is the type A.B; a code
+  ;; system's name is an identifier, so `Code '1' from A.code` is the member code of the selector
+  (check-equal? (P "minimum A.B") (cql-minmax 'min (named-type 'A.B)))
+  (check-equal? (P "Code '1' from A.code") (cql-property (cql-code-selector "1" (cql-ref 'A) #f) 'code))
+  (check-equal? (P "Code '1' from A.B.c") (cql-property (cql-code-selector "1" (cql-property (cql-ref 'A) 'B) #f) 'c))
+  ;; a retrieve's terminology is any expression; a code path and comparator are read first
+  (check-equal? (P "[T: (a) in b]") (cql-retrieve #f 'T #f #f (cql-binop 'in (cql-ref 'a) (cql-ref 'b))))
+  (check-equal? (P "[T: a in b]") (cql-retrieve #f 'T 'a 'in (cql-ref 'b)))
+  ;; a keyword that cql.g4 lets be a name (keywordIdentifier) is one; one it does not is refused
+  (check-equal? (P "where + 1") (cql-binop '+ (cql-ref 'where) (cql-lit 1)))
+  (check-equal? (ediag "in + 1") "<input>:1:1: cql parse error: unexpected `in`")
+
   ;; ---- a definition parsed once: the same definition in two texts, each at its own place -----
   (let* ([a (ok-value (parse-cql "library A\ndefine \"Shared\": 1 + 2\n" #:source "a.cql"))]
          [b (ok-value (parse-cql "library B\n\n\n\ndefine \"Shared\": 1 + 2\n" #:source "b.cql"))]
@@ -407,34 +416,36 @@
   (require (prefix-in g: "grammar.rkt")
            (only-in brag/support token)
            (only-in fhir/diagnostic error-position))
-  (provide brag-answer real-tokens all-tokens definition-chunks)
-  ;; token-thunk : tokens -> (-> token|void)   the tokens, one a call, as brag reads them
+  (provide brag-answer definition-chunks)
+  ;; brag-token : Token -> brag's token   the same token as brag's parser takes one
+  (define (brag-token t)
+    (token (tok-type t) (tok-val t) #:position (tok-position t) #:line (tok-line t) #:column (tok-column t) #:span (tok-span t)))
+  ;; token-thunk : (listof brag-token) -> (-> token|void)   the tokens, one a call, as brag reads them
   (define (token-thunk toks)
     (lambda () (if (null? toks) (void) (begin0 (car toks) (set! toks (cdr toks))))))
-  ;; error-at : tokens -> Datum | (box position|#f)   brag's datum for the tokens, or where its
-  ;; parser stops on them: it names a token (when the tokens run out, the last one), and no
-  ;; place at all for a token the grammar has no rule for
+  ;; error-at : (listof brag-token) -> Datum | (box position|#f)   brag's datum for the tokens, or
+  ;; where its parser stops on them: it names a token (when the tokens run out, the last one), and
+  ;; no place at all for a token the grammar has no rule for
   (define (error-at toks)
     (with-handlers ([exn:fail? (lambda (e) (box (error-position e)))])
       (g:parse-to-datum (token-thunk toks))))
-  ;; brag-answer : (listof srcloc-token) token-struct -> Datum | index | 'no-rule
-  ;; The published grammar's answer: its datum; else the index (among the tokens the grammar
-  ;; reads) of the token it cannot take, their number when they run out; 'no-rule when a token is
-  ;; of a kind the grammar has no rule for (`;`, `|`: brag refuses those before it reads).
+  ;; brag-answer : (listof Token) Token -> Datum | index | 'no-rule
+  ;; The published grammar's answer: its datum; else the index of the token it cannot take, the
+  ;; number of tokens when they run out; 'no-rule when a token is of a kind the grammar has no
+  ;; rule for (`;`: brag refuses those before it reads).
   ;; brag names the last token both when it cannot stand and when more is needed after it. They
   ;; are told apart exactly: with one more token after the last (`sentinel`: any the grammar
   ;; knows), more was needed when brag then reads the tokens or stops at the sentinel.
   (define (brag-answer toks sentinel)
-    (define real (filter probe-token toks))
-    (define (position t) (srcloc-position (srcloc-token-srcloc t)))
+    (define real (map brag-token toks))
     (define answer (error-at real))
-    (define last-pos (and (pair? real) (position (car (reverse real)))))
+    (define last-pos (and (pair? toks) (tok-position (car (reverse toks)))))
     (cond
       [(not (box? answer)) answer]
       [(not (unbox answer)) 'no-rule]
       [(< (unbox answer) last-pos)
-       (for/first ([t (in-list real)] [k (in-naturals)] #:when (= (position t) (unbox answer))) k)]
+       (for/first ([t (in-list toks)] [k (in-naturals)] #:when (= (tok-position t) (unbox answer))) k)]
       [else
-       (define after (error-at (append real (list (token (token-struct-type sentinel) (token-struct-val sentinel)
+       (define after (error-at (append real (list (token (tok-type sentinel) (tok-val sentinel)
                                                          #:position (+ last-pos 100000) #:line 1 #:column 0)))))
-       (if (or (not (box? after)) (> (unbox after) last-pos)) (length real) (sub1 (length real)))])))
+       (if (or (not (box? after)) (> (unbox after) last-pos)) (length toks) (sub1 (length toks)))])))

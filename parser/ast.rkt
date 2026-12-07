@@ -115,17 +115,46 @@
 (define (op->sym s) (if (symbol? s) s (string->symbol s)))
 (define (id->sym x) (if (symbol? x) x (string->symbol x)))
 
-;; a grammar `identifier` node is (identifier IDENTIFIER|"as"|…) ; unwrap to its symbol
+;; a name's node — (identifier X), (kw-id "start"), a calendar word's — as its symbol
 (define (unwrap-id x)
   (match x
-    [(list 'identifier a) (id->sym a)]
-    [(list 'kw-id a) (id->sym a)]
+    [(list (or 'identifier 'kw-id 'type-kw 'this-id 'precision 'plural 'component) a) (id->sym a)]
+    [(list 'fn-kw a) (if (boolean? a) (if a 'true 'false) (id->sym a))]
     [(? symbol? s) s]
     [(? string? s) (string->symbol s)]
     [_ x]))
 
 ;; ---- library lowering ------------------------------------------------------
-(define (lower-library datum)
+;; The grammar's -sealed forms (an expression that does not end in a term) and a sort clause or
+;; item that ends in a direction (-dir) are distinctions of READING (grammar.rkt says why): they
+;; mean what the form they are a kind of means. `canonical` names each by that form, once, before
+;; the lowering.
+(define canonical-names
+  (hasheq 'expr-sealed 'expr
+          'implies-sealed 'implies-open 'or-sealed 'or-open 'and-sealed 'and-open
+          'membership-sealed 'membership-open 'equality-sealed 'equality-open
+          'timing-sealed 'timing-open 'inequality-sealed 'inequality-open 'setop-sealed 'setop-open
+          'between-sealed 'between-open 'prefix-sealed 'prefix-open
+          'type-sealed 'type-expr 'simple-sealed 'simple-expr
+          'sealed-query 'query 'sealed-tail 'query-tail
+          'inclusion-clause-sealed 'inclusion-clause 'with-clause-sealed 'with-clause
+          'without-clause-sealed 'without-clause 'let-clause-sealed 'let-clause 'let-item-sealed 'let-item
+          'where-clause-sealed 'where-clause 'return-or-agg-sealed 'return-or-agg
+          'return-clause-sealed 'return-clause 'aggregate-clause-sealed 'aggregate-clause
+          'sort-clause-dir 'sort-clause 'sort-item-dir 'sort-item
+          'multiplicative-sealed 'multiplicative-open 'power-sealed 'power-open 'unary-sealed 'unary-open
+          'interval-prefix-sealed 'interval-prefix-open 'component-from-sealed 'component-from-open
+          'duration-of-sealed 'duration-of-open 'difference-of-sealed 'difference-of-open
+          'sealed-open 'open-term 'if-sealed 'if-expr 'set-sealed 'set-prefix 'per-sealed 'per-prefix))
+;; canonical : Datum -> Datum   every node named by the form it is a kind of (a token's value is
+;; never a node's head, so only heads are renamed)
+(define (canonical d)
+  (if (and (pair? d) (symbol? (car d)))
+      (cons (hash-ref canonical-names (car d) (car d)) (map canonical (cdr d)))
+      d))
+
+(define (lower-library datum0)
+  (define datum (canonical datum0))
   (match datum
     [(list 'cql-library parts ...)
      (define header (findf (tagged? 'library-header) parts))
@@ -209,7 +238,7 @@
   (cql-def name (access-of parts) body))
 
 (define (lower-function-def parts)
-  (define name (unwrap-id (findf (lambda (p) (or ((tagged? 'identifier) p) ((tagged? 'kw-id) p))) parts)))
+  (define name (unwrap-id (findf (lambda (p) (or ((tagged? 'identifier) p) ((tagged? 'kw-id) p) ((tagged? 'fn-kw) p))) parts)))
   (define ops (let ([ol (findf (tagged? 'operand-list) parts)])
                 (if ol (lower-operand-list ol) '())))
   (define rt (let ([r (findf (tagged? 'returns-spec) parts)])
@@ -230,92 +259,69 @@
 (define (lower datum)
   (match datum
     [(list 'expr e) (lower e)]
-    [(list 'query parts ...) (lower-query parts)]
-    [(list 'bare-query source) (lower-query (list source))]
+    [(list (or 'query 'sorted-query 'bare-query) parts ...) (lower-query parts)]
 
     ;; binary levels: operand (op operand)* — left associative
-    [(list (or 'implies-expr 'or-expr 'and-expr 'membership-expr 'equality-expr
+    [(list (or 'implies-expr 'or-expr 'and-expr 'equality-expr 'inequality-expr
                'setop-expr 'additive-expr 'multiplicative-expr 'power-expr
-               'implies-open 'or-open 'and-open 'membership-open 'equality-open
+               'implies-open 'or-open 'and-open 'equality-open 'inequality-open
                'setop-open 'additive-open 'multiplicative-open 'power-open)
            first rest ...)
      (fold-binops (lower first) rest)]
-
-    ;; comparison level also carries timing operators (before/after/same-as/…), possibly precision-qualified
-    [(list (or 'comparison-expr 'comparison-open) first tails ...) (fold-comp (lower first) (map closed-tail tails))]
-
-    ;; type test / cast / convert
-    [(list 'type-expr operand) (lower operand)]
+    ;; membership, with a precision or without; the timing phrases; between and the type operators
+    [(list (or 'membership-expr 'membership-open) first rest ...) (fold-membership (lower first) rest)]
+    [(list (or 'timing-expr 'timing-open) first rest ...) (fold-timing (lower first) rest)]
+    [(list (or 'between-expr 'between-open) first parts ...) (fold-between (lower first) parts)]
+    [(list (or 'prefix-expr 'prefix-open 'unary-expr 'unary-open) operand) (lower operand)]
+    [(list (or 'prefix-expr 'prefix-open 'unary-expr 'unary-open) (? string? op) operand) (cql-unop (op->sym op) (lower operand))]
     [(list 'type-expr operand tails ...) (fold-typeops (lower operand) tails)]
+    [(list (or 'simple-expr 'simple-open 'primary 'open-term) inner) (lower inner)]
     [(list 'cast-expr operand ts) (cql-cast (lower operand) (lower-type ts))]
-    [(list 'convert-expr operand (? string? unit)) (cql-convert-unit (lower operand) unit)]
-    [(list 'convert-expr operand ts)
-     ;; a calendar word is a unit (cql.g4's `unit: dateTimePrecision | pluralDateTimePrecision | STRING`),
-     ;; written as its UCUM unit (the reference translator: `to days` -> 'd')
-     (match ts
-       [(list 'type-specifier (list 'named-type (list 'qualified-id (and idn (list 'identifier _)))))
-        #:when (hash-ref calendar-ucum (unwrap-id idn) #f)
-        (cql-convert-unit (lower operand) (hash-ref calendar-ucum (unwrap-id idn)))]
-       [_ (cql-convert (lower operand) (lower-type ts))])]
+    [(list (or 'duration-between 'duration-between-open) units a b) (cql-between 'duration (unwrap-id units) (lower a) (lower b))]
+    [(list (or 'difference-between 'difference-between-open) units a b) (cql-between 'difference (unwrap-id units) (lower a) (lower b))]
 
-    ;; unary
-    [(list 'unary-expr operand) (lower operand)]
-    [(list 'unary-expr (? string? op) operand) (cql-unop (op->sym op) (lower operand))]
-    [(list 'unary-open operand) (lower operand)]
-    [(list 'unary-open (? string? op) operand) (cql-unop (op->sym op) (lower operand))]
-    [(list 'interval-prefix-open kw operand) (interval-prefix->call kw (lower operand) #f)]
-
-    ;; interval/list prefix operators -> system operator calls (reuse the call machinery)
-    [(list 'interval-prefix kw operand) (interval-prefix->call kw (lower operand) #f)]
-    [(list 'interval-prefix kw operand per) (interval-prefix->call kw (lower operand) (lower per))]
-    [(list 'aliased-set-op kw source) (interval-prefix->call kw (lower-query (list source)) #f)]
+    ;; the prefixes of a term -> system operator calls (reuse the call machinery)
+    [(list (or 'interval-prefix 'interval-prefix-open 'set-prefix 'per-prefix) kw operand) (interval-prefix->call kw (lower operand) #f)]
+    [(list 'per-prefix kw operand per) (interval-prefix->call kw (lower operand) (lower per))]
+    ;; … per a precision: per one of it (the reference translator's reading)
+    [(list 'per-precision kw operand (list 'precision p)) (interval-prefix->call kw (lower operand) (cql-lit (qty-lit 1 p)))]
+    [(list (or 'component-from 'component-from-open) comp operand) (cql-component (unwrap-id comp) (lower operand))]
+    ;; duration in U of X  ==  U between start of X and end of X (difference the same)
+    [(list (or 'duration-of 'duration-of-open) units operand) (between-ends 'duration units (lower operand))]
+    [(list (or 'difference-of 'difference-of-open) units operand) (between-ends 'difference units (lower operand))]
 
     ;; postfix: primary tail*
     [(list 'postfix-expr prim tails ...)
      (for/fold ([acc (lower prim)]) ([t (in-list tails)]) (apply-tail acc t))]
 
-    [(list 'primary inner) (lower inner)]
-
     ;; selectors and control
     [(list 'if-expr c t e) (cql-if (lower c) (lower t) (lower e))]
     [(list 'case-expr parts ...) (lower-case parts)]
+    [(list 'convert-expr operand (list 'unit (? string? u))) (cql-convert-unit (lower operand) u)]
+    ;; a calendar word is a unit, written as its UCUM unit (the reference translator: `to days` -> 'd')
+    [(list 'convert-expr operand (list 'unit u)) (cql-convert-unit (lower operand) (hash-ref calendar-ucum (unwrap-id u)))]
+    [(list 'convert-expr operand ts) (cql-convert (lower operand) (lower-type ts))]
     [(list 'interval-selector open low high close)
      (cql-interval (lower low) (lower high)
                    (equal? (cadr open) "[") (equal? (cadr close) "]"))]
-    [(list 'typed-list-selector parts ...)
+    [(list 'list-selector parts ...)
      (match (findf (tagged? 'type-arg) parts)
        [(list 'type-arg ts) (cql-typed-list (lower-type ts) (append-map-body parts 'list-body))]
        [#f (cql-list (append-map-body parts 'list-body))])]
-    [(list 'typed-tuple-selector parts ...)
-     (cql-tuple (tuple-elems parts))]
-    [(list 'braced) (cql-list '())]
-    [(list 'braced ":") (cql-tuple '())]
-    [(list 'braced (list 'braced-body inner)) (lower-braced-body inner)]
+    [(list 'tuple-selector body) (cql-tuple (tuple-elems body))]
+    [(list 'instance-selector type body) (cql-instance (lower-named type) (tuple-elems body))]
 
     ;; calls / refs
     [(list 'function-call name) (cql-call #f (unwrap-id name) '())]
     [(list 'function-call name (list 'arg-list args ...)) (cql-call #f (unwrap-id name) (map lower args))]
     [(list 'member idn) (cql-ref (unwrap-id idn))]
-    [(list 'component-from idn operand) (cql-component (unwrap-id idn) (lower operand))]
-    [(list 'minmax which ts) (cql-minmax (if (equal? which "minimum") 'min 'max) (lower-type ts))]
+    [(list 'minmax which type) (cql-minmax (if (equal? which "minimum") 'min 'max) (lower-type type))]
     [(list 'retrieve parts ...) (lower-retrieve parts)]
     [(list 'code-selector code tr rest ...) (cql-code-selector code (lower-term-ref tr) (find-display rest))]
     [(list 'concept-selector parts ...)
      (cql-concept-selector (map lower (filter (tagged? 'code-selector) parts)) (find-display parts))]
-    [(list 'qualified-source first more ...)
-     (for/fold ([acc (cql-ref (unwrap-id first))]) ([m (in-list more)]) (cql-property acc (unwrap-id m)))]
+    [(list 'qualified-source first more ...) (dotted-ref first more)]
     [(list 'query-source e) (lower e)]
-    [(list 'instance-selector head parts ...)
-     (cql-instance (if (string? head) (string->symbol head) (lower-qualified head))
-                   (let ([b (findf (tagged? 'tuple-body) parts)])
-                     (if b (match b [(list 'tuple-body es ...) (map lower-tuple-elem es)]) '())))]
-    [(list 'duration-of units operand)
-     ;; duration in U of X  ==  U between start of X and end of X
-     (let ([x (lower operand)])
-       (cql-between 'duration (unwrap-id units)
-                    (cql-call #f 'Start (list x)) (cql-call #f 'End (list x))))]
-    [(list 'duration-between units a b) (cql-between 'duration (unwrap-id units) (lower a) (lower b))]
-    [(list 'difference-between units a b) (cql-between 'difference (unwrap-id units) (lower a) (lower b))]
 
     ;; leaves
     [(list 'literal "null") (cql-lit 'null)]
@@ -323,9 +329,17 @@
      (cql-lit (ratio-lit (lower-quantity n) (lower-quantity d)))]
     [(list 'literal (list 'quantity qparts ...)) (cql-lit (lower-quantity qparts))]
     [(list 'literal v) (cql-lit (lit-value v))]
+    [(list 'quantity qparts ...) (cql-lit (lower-quantity qparts))]
     [(list 'identifier x) (cql-ref (id->sym x))]
 
     [_ (error 'cql-lower "unexpected node: ~s" datum)]))
+
+;; dotted-ref : datum (listof datum) -> expr   a.b.c as a reference and its properties
+(define (dotted-ref first more)
+  (for/fold ([acc (cql-ref (unwrap-id first))]) ([m (in-list more)]) (cql-property acc (unwrap-id m))))
+;; between-ends : kind units expr -> cql-between   <units> between start of X and end of X
+(define (between-ends kind units x)
+  (cql-between kind (unwrap-id units) (cql-call #f 'Start (list x)) (cql-call #f 'End (list x))))
 
 ;; the UCUM unit of a calendar word in `convert X to <word>`
 (define calendar-ucum
@@ -336,7 +350,7 @@
 ;; ---- query lowering --------------------------------------------------------
 (define (lower-query parts)
   (define sources (for/list ([p (in-list parts)] #:when (tagged?* 'source-clause p)) (lower-source p)))
-  (define tail (findf (tagged? 'query-tail) parts))
+  (define tail (findf (lambda (p) (or (tagged?* 'query-tail p) (tagged?* 'sorted-tail p))) parts))
   (define-values (lets where ret sort agg) (lower-tail tail))
   (define rels (map lower-relationship (filter (tagged? 'inclusion-clause) (if tail (cdr tail) '()))))
   (cql-query sources lets where ret sort agg rels))
@@ -345,17 +359,23 @@
 
 ;; lower-retrieve : (listof datum) -> cql-retrieve
 (define (lower-retrieve parts)
-  (define ctx (let ([c (findf (tagged? 'retrieve-context) parts)]) (and c (lower (cadr c)))))
-  (define type (match (findf (tagged? 'named-type) parts) [(list 'named-type q) (lower-named q)]))
+  (define ctx (match (findf (tagged? 'retrieve-context) parts)
+                [(list 'retrieve-context first more ...) (dotted-ref first more)]
+                [#f #f]))
+  (define type (lower-named (findf (tagged? 'named-type) parts)))
   (define filt (findf (tagged? 'retrieve-filter) parts))
   (match filt
     [#f (cql-retrieve ctx type #f #f #f)]
-    [(list 'retrieve-filter (list 'terminology t)) (cql-retrieve ctx type #f #f (lower t))]
-    [(list 'retrieve-filter (list 'code-path ids ...) (list 'code-comparator cmp) (list 'terminology t))
+    [(list 'retrieve-filter (list 'bare-terminology t)) (cql-retrieve ctx type #f #f (lower t))]
+    [(list 'retrieve-filter (list 'code-path first steps ...) (list 'code-comparator cmp) (list 'terminology t))
      (cql-retrieve ctx type
-                   (string->symbol (apply string-append (add-between (map (compose1 symbol->string unwrap-id) ids) ".")))
+                   (string->symbol
+                    (apply string-append (symbol->string (unwrap-id first))
+                           (for/list ([s (in-list steps)])
+                             (match s
+                               [(list 'simple-literal v) (format "[~a]" v)]
+                               [_ (format ".~a" (unwrap-id s))]))))
                    (string->symbol cmp) (lower t))]))
-(define (compose1 f g) (lambda (x) (f (g x))))
 
 (define (lower-relationship r)
   (match r
@@ -363,7 +383,7 @@
      (cql-relationship (if (eq? kind 'with-clause) 'with 'without) (lower-source src) (lower e))]))
 (define (lower-sort-item it)
   (match it
-    [(list 'sort-item e) (cql-sort-item (lower e) 'asc)]
+    [(list (or 'sort-item 'sort-item-open) e) (cql-sort-item (lower e) 'asc)]
     [(list 'sort-item e (list 'sort-dir d)) (cql-sort-item (lower e) (dir->sym d))]))
 ;; the word as written: ELM's SortDirection has all four, and the reference keeps the spelling
 (define (dir->sym d) (string->symbol d))
@@ -374,10 +394,10 @@
   (define where (let ([w (findf (tagged? 'where-clause) parts)]) (and w (match w [(list 'where-clause e) (lower e)]))))
   (define roa (findf (tagged? 'return-or-agg) parts))
   (define-values (ret agg) (if roa (lower-roa roa) (values #f #f)))
-  (define sort (let ([s (findf (tagged? 'sort-clause) parts)])
+  (define sort (let ([s (findf (lambda (p) (or (tagged?* 'sort-clause p) (tagged?* 'sort-clause-open p))) parts)])
                  (and s (match s
                           [(list 'sort-clause (list 'sort-dir d)) (dir->sym d)]
-                          [(list 'sort-clause items ...) (map lower-sort-item items)]))))
+                          [(list _ items ...) (map lower-sort-item items)]))))
   (values lets where ret sort agg))
 (define (lower-let-item li) (match li [(list 'let-item idn e) (cql-let-def (unwrap-id idn) (lower e))]))
 (define (return-mod-distinct? parts)
@@ -392,7 +412,10 @@
      (values (cql-return (return-mod-of parts) (lower (last parts))) #f)]
     [(list 'return-or-agg (list 'aggregate-clause parts ...))
      (define name (unwrap-id (findf (tagged? 'identifier) parts)))
-     (define starting (let ([s (findf (tagged? 'starting-clause) parts)]) (and s (match s [(list 'starting-clause e) (lower e)]))))
+     (define starting (match (findf (tagged? 'starting-clause) parts)
+                        [(list 'starting-clause (? string? s)) (cql-lit s)]
+                        [(list 'starting-clause e) (lower e)]
+                        [#f #f]))
      (values #f (cql-agg (return-mod-distinct? parts) name starting (lower (last parts))))]))
 
 (define (fold-binops acc rest)
@@ -400,28 +423,27 @@
     ['() acc]
     [(list-rest op operand more) (fold-binops (cql-binop (op->sym op) acc (lower operand)) more)]))
 
-;; fold the comparison level: each tail is a plain comparison (op string), a timing-rel subtree, or a
-;; between-tail. `<unit-word> between A and B` is a DURATION (context-sensitive, like the reference
-;; grammar); any other `X between A and B` desugars to X >= A and X <= B.
-(define between-units
-  '(year years month months week weeks day days hour hours minute minutes second seconds millisecond milliseconds))
-;; closed-tail : datum -> datum   an open comparison tail (its operand ends in an open term) in the
-;; closed tail's shape
-(define (closed-tail t)
-  (match t
-    [(list 'comp-tail-open (list 'timing-rel-open top operand)) (list 'comp-tail (list 'timing-rel top operand))]
-    [(list 'comp-tail-open op operand) (list 'comp-tail op operand)]
-    [_ t]))
-(define (fold-comp acc tails)
-  (for/fold ([acc acc]) ([t (in-list tails)])
-    (match t
-      [(list 'comp-tail (? string? op) operand) (cql-binop (op->sym op) acc (lower operand))]
-      [(list 'comp-tail (list 'timing-rel top operand)) (lower-timing top acc (lower operand))]
-      [(list 'comp-tail (list 'between-tail a b))
-       (if (and (cql-ref? acc) (memq (cql-ref-name acc) between-units))
-           (cql-between 'duration (cql-ref-name acc) (lower a) (lower b))
-           (let ([lo (lower a)] [hi (lower b)])
-             (cql-binop 'and (cql-binop '>= acc lo) (cql-binop '<= acc hi))))])))
+;; membership: `A in B`; with a precision (`A in day of B`) the timing operator it is
+(define (fold-membership acc rest)
+  (match rest
+    ['() acc]
+    [(list-rest op (list 'prec-of (list 'precision p)) operand more)
+     (fold-membership (cql-timing (if (equal? op "in") 'included-in 'includes) (string->symbol p) acc (lower operand)) more)]
+    [(list-rest op operand more) (fold-membership (cql-binop (op->sym op) acc (lower operand)) more)]))
+;; the timing phrases: operand (timing-op operand)*
+(define (fold-timing acc rest)
+  (match rest
+    ['() acc]
+    [(list-rest top operand more) (fold-timing (lower-timing top acc (lower operand)) more)]))
+;; `X between A and B` is X >= A and X <= B (properly: > and <); `is`/`as` may follow it
+(define (fold-between acc parts)
+  (for/fold ([acc acc]) ([p (in-list parts)])
+    (match p
+      [(list (or 'between-tail 'between-tail-open) a b)
+       (cql-binop 'and (cql-binop '>= acc (lower a)) (cql-binop '<= acc (lower b)))]
+      [(list (or 'between-tail 'between-tail-open) "properly" a b)
+       (cql-binop 'and (cql-binop '> acc (lower a)) (cql-binop '< acc (lower b)))]
+      [_ (fold-typeops acc (list p))])))
 
 ;; interval/list prefix -> a system-operator call node
 (define (interval-prefix->call kw operand per)
@@ -443,17 +465,16 @@
 ;; Generic: collect the surfacing keyword strings + any precision, then map the keyword sequence.
 (define timing-keys
   (hash '("before") 'before '("after") 'after
-        '("same") 'same-as '("same" "before") 'same-or-before '("same" "after") 'same-or-after
-        '("on" "before") 'same-or-before '("on" "after") 'same-or-after
+        '("same") 'same-as '("same" "or before") 'same-or-before '("same" "or after") 'same-or-after
+        '("on or" "before") 'same-or-before '("on or" "after") 'same-or-after
         '("meets") 'meets '("meets" "before") 'meets-before '("meets" "after") 'meets-after
         '("overlaps") 'overlaps '("overlaps" "before") 'overlaps-before '("overlaps" "after") 'overlaps-after
         '("starts") 'starts '("ends") 'ends
         '("includes") 'includes '("properly" "includes") 'properly-includes
-        '("included") 'included-in '("properly" "included") 'properly-included-in
+        '("included in") 'included-in '("properly" "included in") 'properly-included-in
         '("during") 'included-in '("properly" "during") 'properly-included-in
         '("within") 'within '("properly" "within") 'within
-        '("in") 'included-in '("contains") 'includes
-        '("before" "on") 'same-or-before '("after" "on") 'same-or-after))
+        '("before" "or on") 'same-or-before '("after" "or on") 'same-or-after))
 ;; lower-timing : timing-op-datum cql-expr cql-expr -> cql-expr
 ;; `starts`/`ends` before the phrase take Start/End of the left operand, `start`/`end` after it of the
 ;; right one (as the reference translator does); a quantity offset or `within` makes a richer node.
@@ -483,8 +504,8 @@
   (match t
     [(list 'timing-op parts ...)
      (define prec
-       (cond [(findf (tagged? 'prec-of) parts) => po->prec]
-             [(findf (tagged? 'prec) parts) => (lambda (p) (unwrap-id (cadr p)))]
+       (cond [(findf (tagged? 'prec-of) parts) => (lambda (po) (unwrap-id (cadr po)))]
+             [(findf (tagged? 'precision) parts) => unwrap-id]
              [else #f]))
      (define kws (apply append (for/list ([p (in-list parts)])
                             (match p
@@ -492,7 +513,6 @@
                               [(list 'same-tail s ...) s]
                               [_ '()]))))
      (values (hash-ref timing-keys kws (lambda () (error 'cql-lower "unknown timing op ~s" kws))) prec)]))
-(define (po->prec po) (match po [(list 'prec-of (list 'prec p)) (unwrap-id p)]))
 
 (define (fold-typeops acc tails)
   (for/fold ([acc acc]) ([t (in-list tails)])
@@ -507,12 +527,12 @@
   (match tail
     [(list 'postfix-tail (list 'invocation inner))
      (match inner
-       [(list (or 'member 'dot-member) idn) (cql-property target (unwrap-id idn))]
-       [(list (or 'function-call 'dot-call) name) (cql-call target (unwrap-id name) '())]
-       [(list (or 'function-call 'dot-call) name (list 'arg-list args ...)) (cql-call target (unwrap-id name) (map lower args))])]
+       [(list 'dot-member idn) (cql-property target (unwrap-id idn))]
+       [(list 'dot-call name) (cql-call target (unwrap-id name) '())]
+       [(list 'dot-call name (list 'arg-list args ...)) (cql-call target (unwrap-id name) (map lower args))])]
     [(list 'postfix-tail (list 'indexer idx)) (cql-index target (lower idx))]))
 
-;; case: children are an optional comparand expr, one+ case-item, an optional case-else
+;; case: children are an optional comparand expr, one+ case-item, the case-else
 (define (lower-case parts)
   (define comparand (let ([e (findf (tagged? 'expr) parts)]) (and e (lower e))))
   (define items (for/list ([p (in-list parts)] #:when (tagged?* 'case-item p))
@@ -520,28 +540,25 @@
   (define els (let ([e (findf (tagged? 'case-else) parts)]) (and e (match e [(list 'case-else x) (lower x)]))))
   (cql-case comparand items els))
 
-;; a typed-list-selector's optional list-body
+;; a list-selector's optional list-body
 (define (append-map-body parts body-tag)
   (define b (findf (tagged? body-tag) parts))
   (if b (match b [(list _ es ...) (map lower es)]) '()))
 
-(define (tuple-elems parts)
-  (define b (findf (tagged? 'tuple-body) parts))
-  (if b (match b [(list 'tuple-body es ...) (map lower-tuple-elem es)]) '()))
+;; tuple-elems : (tuple-body …) -> (listof cql-tuple-elem)   `{ : }` holds none
+(define (tuple-elems body)
+  (match body
+    [(list 'tuple-body ":") '()]
+    [(list 'tuple-body es ...) (map lower-tuple-elem es)]))
 
 (define (lower-tuple-elem e)
   (match e [(list 'tuple-element idn v) (cql-tuple-elem (unwrap-id idn) (lower v))]))
-
-(define (lower-braced-body inner)
-  (match inner
-    [(list 'list-body es ...) (cql-list (map lower es))]
-    [(list 'tuple-body es ...) (cql-tuple (map lower-tuple-elem es))]))
 
 ;; ---- type-spec lowering ----------------------------------------------------
 (define (lower-type ts)
   (match ts
     [(list 'type-specifier inner) (lower-type inner)]
-    [(list 'named-type qid) (named-type (lower-named qid))]
+    [(list 'named-type _ ...) (named-type (lower-named ts))]
     [(list 'tuple-type elts ...)
      (tuple-type (for/list ([e (in-list elts)]) (match e [(list 'tuple-type-elt n t) (cons (unwrap-id n) (lower-type t))])))]
     [(list 'choice-type ts ...) (choice-type (map lower-type ts))]
@@ -549,41 +566,28 @@
     [(list 'list-type inner) (list-type (lower-type inner))]
     [_ (error 'cql-lower "unexpected type-specifier: ~s" ts)]))
 
-(define (lower-named q) (if (string? q) (string->symbol q) (lower-qualified q)))
+;; lower-named : (named-type part …) -> symbol   the type's dotted name
+(define (lower-named nt) (dotted-symbol (cdr nt)))
 (define (lower-qualified qid)
   (match qid
-    [(list 'qualified-id ids ...)
-     (string->symbol (apply string-append (add-between (map (lambda (i) (symbol->string (unwrap-id i))) ids) ".")))]
+    [(list 'qualified-id ids ...) (dotted-symbol ids)]
     [_ (unwrap-id qid)]))
+(define (dotted-symbol ids)
+  (string->symbol (apply string-append (add-between (map (lambda (i) (symbol->string (unwrap-id i))) ids) "."))))
 
 ;; ---- literals --------------------------------------------------------------
+;; cql.g4's `unit`: a date/time precision word (`3 days`) or a STRING (`5 'mg'`)
 (define (lower-quantity qparts)
   (match qparts
     [(list num) (num-value num)]
-    [(list num (list 'unit u)) (qty-lit (num-value num) (quantity-unit num u))]))
+    [(list num (list 'unit (? string? u))) (qty-lit (num-value num) u)]
+    [(list num (list 'unit u)) (qty-lit (num-value num) (symbol->string (unwrap-id u)))]))
 
-;; quantity-unit : number-lexeme unit-datum -> string   cql.g4's `unit`: a date/time precision word
-;; (`3 days`), else a STRING (`5 'mg'`). A bare word that is no precision is not a unit — `5 mg` was
-;; read as `5 'mg'` — and is refused with what to write.
-(define precision-words
-  '(year years month months week weeks day days hour hours minute minutes second seconds millisecond milliseconds))
-(define (quantity-unit num u)
-  (define text (unit->string u))
-  (unless (or (string? u) (memq (string->symbol text) precision-words))
-    (raise (exn:fail:bare-unit
-            (format "a quantity's unit is written in quotes: ~a '~a' (only the calendar words — years, months, … milliseconds — are written bare)" num text)
-            (current-continuation-marks) num text)))
-  text)
-;; the exception a bare unit raises: the number's lexeme and the word, so the parser can say where
+;; the exception a bare unit (`5 mg`) raised when units were read as names; the parser says it
+;; now (parse.rkt `refusal`). Kept for callers that name it.
 (struct exn:fail:bare-unit exn:fail (number unit))
 
 (define (num-value tok) (if (regexp-match? #rx"[.]" tok) (dec-lit tok) (string->number tok)))
-
-(define (unit->string u)
-  (cond [(string? u) u]
-        [(and (pair? u) (eq? (car u) 'identifier)) (symbol->string (unwrap-id u))]
-        [(symbol? u) (symbol->string u)]
-        [else (format "~a" u)]))
 
 (define (lit-value v)
   (cond

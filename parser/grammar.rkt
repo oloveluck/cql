@@ -1,24 +1,60 @@
 #lang brag
 
-;; CQL grammar (https://cql.hl7.org/), expression + definition subset, translated to brag.
+;; CQL's grammar (https://cql.hl7.org/), a port of the official cql.g4 (tests/vendor/grammar) to brag.
 ;;
 ;; THIS FILE PUBLISHES THE GRAMMAR; IT IS NOT WHAT RUNS. The parser in use is descent.rkt, written
 ;; by hand, a function to a rule of this file. No program loads this module: the tests do
 ;; (tests/descent-test.rkt, through parse.rkt's `grammar-tree` submodule), and hold the parser brag
-;; builds from it to the parser in use — the same tree, or a refusal at the same token. A change
-;; to the language is made in both files; the test fails until they agree.
+;; builds from it to the parser in use — the same tree, or a refusal at the same token. And
+;; tests/antlr-test.rkt holds the parser in use to the parser ANTLR generates from cql.g4 itself:
+;; the same texts read, the same token refused, the same nesting. A change to the language is
+;; made in both files; the tests fail until they agree.
 ;;
-;; Where a rule could be written so that a text reads one way, it is (the notes at `alias`, `unit`,
-;; `unary-expr`, `postfix-expr`, `duration-between`). A few texts still read two ways by these
-;; rules — which query takes a clause, which bracket a comma; descent.rkt's head lists them and
-;; says which reading is taken (cql.g4's).
+;; HOW IT FOLLOWS cql.g4. The official grammar has two left-recursive rules, `expression` and
+;; `expressionTerm`, whose alternatives ANTLR reads by precedence (the earlier the tighter); brag
+;; has no precedence, so each is a cascade here, lowest binding first:
+;;   expression      implies < or xor < and < in contains < = != ~ !~ < the timing phrases
+;;                   < <= < > >= < | union intersect except < between < not exists < is as
+;;                   over: an expressionTerm, a retrieve, a query, cast, duration/difference between
+;;   expressionTerm  + - & < * / div mod < ^ < the prefixes (+x -x, start of, year from, …)
+;;                   < .member .f() [i]
+;;                   over: a term, convert, minimum/maximum, case — and the OPEN terms
+;; So `1 + 2 is null` is `(1 + 2) is null`, `not X is null` is `not (X is null)`, and the operands
+;; of `between … and …` are expressionTerms: `difference in days between A and B + 1` is the
+;; difference of A and `B + 1`. A retrieve, a query, a cast and the between forms are no
+;; expressionTerms: they take no `+` and no `.member`.
 ;;
-;; Like the FHIRPath grammar this is a precedence cascade (brag has no precedence directives):
-;; lowest-binding (implies) at the entry, highest (postfix/index) at the leaves. Punctuation is
-;; hidden with `/`; operator-keyword wrappers are spliced with `@` so the operator surfaces inline
-;; for lowering. Keyword tokens ("define", "and", "Interval", …) and named tokens (NUMBER, STRING,
-;; IDENTIFIER, DATE, …, LONGNUMBER) come from lexer.rkt. Terminology definitions, retrieves,
-;; with/without, `sort by` and the full interval-operator phrase grammar follow cql.g4 (Appendix L).
+;; OPEN. cql.g4 ends some forms with a whole expression — a query's where/return/let/with/
+;; aggregate clause, if-then-else, distinct/flatten, expand/collapse — and ANTLR reads on into it
+;; as far as it can. brag has no such rule, and a text like `exists (Q) a where P or R` would read
+;; two ways. So every level has a closed form and an -open form whose LAST operand is open: an
+;; open term stands only at the end of the expression it is in (before a closing bracket or a
+;; delimiting keyword: then, else, to, per, and — `expr` is either form), and nothing is applied
+;; to it from outside.
+;;
+;; SEALED. One thing can be applied to an open term from outside: an expressionTerm's operator
+;; (`.` `[` `^` `*` `/` div mod `+` `-` `&`), when the expression the open term ends with cannot take
+;; it — it does not end in a term: `X is null`, `X as T`, a retrieve, `cast X as T`, a query of
+;; sources alone or one ending in a sort direction or in a clause whose expression is such. Then
+;; cql.g4 reads the operator over the open term: `flatten (xs) x .f()` is `(flatten (xs) x).f()`,
+;; `if a then b else c is null + 1` is `(if a then b else c is null) + 1`. So every level has a
+;; third form, -sealed (an expression that does not end in a term), and the open terms a sealed
+;; form (`sealed-open`: its last expression is sealed) that stands where an operator follows.
+;;
+;; A few texts still read two ways by these rules; descent.rkt's head lists them and says which
+;; reading is taken (cql.g4's, as ANTLR resolves it: the first alternative that reads the text).
+;;
+;; Punctuation is hidden with `/`; operator wrappers and name classes are spliced with `@` so the
+;; token surfaces inline for the lowering. The tokens are lexer.rkt's (published as
+;; lexer-rules.rkt): each keyword and mark its own token, IDENTIFIER NUMBER LONGNUMBER STRING BOOL
+;; DATE DATETIME TIME.
+;;
+;; Read beyond cql.g4, on purpose: definitions in any order (cql.g4 puts using, include,
+;; codesystem, valueset, code, concept and parameter before the first define or context; a library
+;; is read a definition at a time here). Not read: `%name` (FHIRPath's external constants).
+;; A retrieve's terminology is any expression, with a code path and a comparator before it or not:
+;; `[T: a in b]` reads both ways here, and the parser takes cql.g4's (the path a, the comparator,
+;; and b), as ANTLR does.
 
 ;; ---- library structure ----------------------------------------------------------------------
 cql-library    : library-header? definition*
@@ -45,265 +81,330 @@ term-ref       : identifier | identifier /"." identifier
 context-def    : /"context" identifier | /"context" identifier /"." identifier
 statement-def  : expression-def | function-def
 expression-def : /"define" access-modifier? identifier /":" expr
-function-def   : /"define" access-modifier? fluent? /"function" @ref-id /"(" operand-list? /")" returns-spec? /":" func-body
+function-def   : /"define" access-modifier? fluent? /"function" fn-id /"(" operand-list? /")" returns-spec? /":" func-body
 access-modifier : "public" | "private"
 fluent         : "fluent"
 returns-spec   : /"returns" type-specifier
 operand-list   : operand (/"," operand)*
-operand        : identifier type-specifier
+operand        : ref-id type-specifier
 func-body      : expr | "external"
 
-;; ---- expression precedence cascade (low -> high binding) ------------------------------------
-;; A query and an if-then-else are OPEN: their last clause (where/return/sort/…, else) extends as far
-;; as it can (cql.g4's greedy ANTLR choice). brag has no greediness, so an open term as an operand
-;; was ambiguous and brag could close it early — `exists (Q) a where P or R` as `(exists … where P)
-;; or R`, `if c then x else L.f(y)` as `(if c then x else L).f(y)`. So every binary level has a
-;; closed form (no open term anywhere) and an -open form whose LAST operand is open: an open term is
-;; only ever the rightmost operand, and the parse is unique. The -open forms lower like the closed ones.
-expr                : implies-expr | implies-open
+;; ---- type specifiers ------------------------------------------------------------------------
+type-specifier : named-type | list-type | interval-type | tuple-type | choice-type
+;; (qualifier '.')* referentialOrTypeNameIdentifier
+named-type     : (identifier /".")* type-name
+tuple-type     : /"Tuple" /"{" tuple-type-elt (/"," tuple-type-elt)* /"}"
+tuple-type-elt : ref-id type-specifier
+choice-type    : /"Choice" /"<" type-specifier (/"," type-specifier)* /">"
+interval-type  : /"Interval" /"<" type-specifier /">"
+list-type      : /"List" /"<" type-specifier /">"
 
-;; ---- queries (over lists / singletons; no FHIR retrieve in this slice) ----------------------
-query               : source-clause query-tail
-                    | /"from" source-clause (/"," source-clause)* query-tail?
-source-clause       : query-source alias
-query-source        : /"(" expr /")" | retrieve | member | qualified-source
+;; ---- expression (cql.g4's `expression`), lowest binding first ---------------------------------
+expr            : implies-expr | implies-open
+
+implies-expr    : or-expr         (@implies-op or-expr)*
+or-expr         : and-expr        (@or-op and-expr)*
+and-expr        : membership-expr (@and-op membership-expr)*
+;; `A in B`, and with a precision `A in day of B`
+membership-expr : equality-expr   (@membership-op prec-of? equality-expr)*
+equality-expr   : timing-expr     (@equality-op timing-expr)*
+timing-expr     : inequality-expr (timing-op inequality-expr)*
+inequality-expr : setop-expr      (@comparison-op setop-expr)*
+setop-expr      : between-expr    (@setop-op between-expr)*
+;; X between A and B; `is`/`as` may follow it, and then another between
+between-expr    : prefix-expr     (between-tail type-op-tail*)*
+;; not, exists: over an operand and its `is`/`as` (`not X is null` is `not (X is null)`)
+prefix-expr     : @prefix-op prefix-expr | type-expr
+type-expr       : simple-expr type-op-tail*
+simple-expr     : additive-expr | retrieve | bare-query | sorted-query | cast-expr
+                | duration-between | difference-between
+
+implies-open    : (or-expr @implies-op)* or-open
+or-open         : (and-expr @or-op)* and-open
+and-open        : (membership-expr @and-op)* membership-open
+membership-open : (equality-expr @membership-op prec-of?)* equality-open
+equality-open   : (timing-expr @equality-op)* timing-open
+timing-open     : (inequality-expr timing-op)* inequality-open
+inequality-open : (setop-expr @comparison-op)* setop-open
+setop-open      : (between-expr @setop-op)* between-open
+between-open    : prefix-open | prefix-expr (between-tail type-op-tail*)* between-tail-open
+prefix-open     : @prefix-op prefix-open | simple-open
+simple-open     : additive-open | query | duration-between-open | difference-between-open
+
+;; an expression that does not end in a term (SEALED, above): the levels again, the last operand
+;; sealed
+expr-sealed       : implies-sealed
+implies-sealed    : (or-expr @implies-op)* or-sealed
+or-sealed         : (and-expr @or-op)* and-sealed
+and-sealed        : (membership-expr @and-op)* membership-sealed
+membership-sealed : (equality-expr @membership-op prec-of?)* equality-sealed
+equality-sealed   : (timing-expr @equality-op)* timing-sealed
+timing-sealed     : (inequality-expr timing-op)* inequality-sealed
+inequality-sealed : (setop-expr @comparison-op)* setop-sealed
+setop-sealed      : (between-expr @setop-op)* between-sealed
+between-sealed    : prefix-sealed | prefix-expr (between-tail type-op-tail*)* between-tail type-op-tail+
+prefix-sealed     : @prefix-op prefix-sealed | type-sealed
+type-sealed       : simple-expr type-op-tail+ | simple-sealed
+simple-sealed     : retrieve | bare-query | cast-expr | sealed-query
+
+type-op-tail    : @type-op type-specifier
+                | "is" "null"
+                | "is" "not" "null"
+                | "is" BOOL
+                | "is" "not" BOOL
+cast-expr       : /"cast" expr /"as" type-specifier
+
+;; the operands of `between … and …` are expressionTerms; the first ends at `and`, the second is
+;; the last thing in the form (open when it is an open term)
+between-tail      : "properly"? /"between" additive-any /"and" additive-expr
+between-tail-open : "properly"? /"between" additive-any /"and" additive-open
+@additive-any     : additive-expr | additive-open
+;; `days between A and B`, `duration in days between A and B`: the same thing
+duration-between        : (/"duration" /"in")? plural /"between" additive-any /"and" additive-expr
+duration-between-open   : (/"duration" /"in")? plural /"between" additive-any /"and" additive-open
+difference-between      : /"difference" /"in" plural /"between" additive-any /"and" additive-expr
+difference-between-open : /"difference" /"in" plural /"between" additive-any /"and" additive-open
+
+;; ---- the timing phrases (cql.g4's intervalOperatorPhrase) ---------------------------------------
+timing-op       : timing-lead? "same" precision? same-tail timing-trail?
+                | "properly"? "includes" prec-of? timing-trail?
+                | timing-lead? "properly"? included prec-of?
+                | timing-lead? quantity-offset? temporal-rel prec-of? timing-trail?
+                | timing-lead? "properly"? "within" quantity /"of" timing-trail?
+                | "meets" ("before" | "after")? prec-of?
+                | "overlaps" ("before" | "after")? prec-of?
+                | "starts" prec-of?
+                | "ends" prec-of?
+same-tail       : "or before" | "or after" | /"as"
+@included       : "during" | "included in"
+timing-lead     : "starts" | "ends" | "occurs"
+timing-trail    : "start" | "end"
+@temporal-rel   : "on or" "before" | "on or" "after" | "before" | "after"
+                | "before" "or on" | "after" "or on"
+quantity-offset : quantity offset-qual? | excl-qual quantity
+offset-qual     : "or more" | "or less"
+excl-qual       : "less than" | "more than"
+prec-of         : precision /"of"
+precision       : "year" | "month" | "week" | "day" | "hour" | "minute" | "second" | "millisecond"
+plural          : "years" | "months" | "weeks" | "days" | "hours" | "minutes" | "seconds" | "milliseconds"
+
+;; ---- retrieves and queries ------------------------------------------------------------------
 ;; [Type], [Type: "VS"], [Type: path in "VS"], [Ctx -> Type: …]
-retrieve            : /"[" retrieve-context? named-type (/":" retrieve-filter)? /"]"
-retrieve-context    : postfix-expr /"->"
-retrieve-filter     : code-path code-comparator terminology | terminology
-code-path           : @ref-id (/"." @ref-id)*
-code-comparator     : "in" | "=" | "~"
-terminology         : postfix-expr
-qualified-source    : identifier (/"." @ref-id)+
-;; an alias is a plain name (cql.g4's `alias : identifier`): the keywords that are names elsewhere
-;; (`in`, `is`, …) are not aliases, so `X in Y` is membership and nothing else
-alias               : IDENTIFIER
-query-tail          : let-clause+ inclusion-clause* where-clause? return-or-agg? sort-clause?
-                    | inclusion-clause+ where-clause? return-or-agg? sort-clause?
-                    | where-clause return-or-agg? sort-clause?
-                    | return-or-agg sort-clause?
-                    | sort-clause
-;; a query of sources alone ends at its alias: it is CLOSED (cql.g4 lets it be the left operand of
-;; `union`: `[Condition: A] X union [Condition: B] Y`)
-bare-query          : source-clause
-inclusion-clause    : with-clause | without-clause
-with-clause         : /"with" source-clause /"such that" expr
-without-clause      : /"without" source-clause /"such that" expr
-let-clause          : /"let" let-item (/"," let-item)*
-let-item            : identifier /":" expr
-where-clause        : /"where" expr
-return-or-agg       : return-clause | aggregate-clause
-return-clause       : /"return" return-mod? expr
-return-mod          : "all" | "distinct"
-aggregate-clause    : /"aggregate" return-mod? identifier starting-clause? /":" expr
-starting-clause     : /"starting" expr
-sort-clause         : /"sort" sort-dir | /"sort" /"by" sort-item (/"," sort-item)*
-sort-item           : unary-expr sort-dir?
-sort-dir            : "asc" | "ascending" | "desc" | "descending"
-implies-expr        : or-expr           (@implies-op or-expr)*
-or-expr             : and-expr          (@or-op and-expr)*
-and-expr            : membership-expr   (@and-op membership-expr)*
-membership-expr     : equality-expr     (@membership-op equality-expr)*
-equality-expr       : comparison-expr   (@equality-op comparison-expr)*
-comparison-expr     : setop-expr        comp-tail*
-comp-tail           : @comparison-op setop-expr | timing-rel | between-tail
-implies-open        : (or-expr @implies-op)* or-open
-or-open             : (and-expr @or-op)* and-open
-and-open            : (membership-expr @and-op)* membership-open
-membership-open     : (equality-expr @membership-op)* equality-open
-equality-open       : (comparison-expr @equality-op)* comparison-open
-comparison-open     : setop-open | setop-expr comp-tail* comp-tail-open
-comp-tail-open      : @comparison-op setop-open | timing-rel-open
-timing-rel-open     : timing-op setop-open
-setop-open          : (additive-expr @setop-op)* additive-open
-additive-open       : (multiplicative-expr @additive-op)* multiplicative-open
-multiplicative-open : (power-expr @multiplicative-op)* power-open
-power-open          : (type-expr @power-op)* unary-open
-;; the open terms: a query, an if-then-else, and prefix operators over one (`not exists (Q) a where …`,
-;; `distinct (xs) x sort by …` is Distinct of the query)
-unary-open          : query | if-expr | @unary-op unary-open | interval-prefix-open
-interval-prefix-open : "distinct" query | "flatten" query
-;; X between A and B  ==  X >= A and X <= B (operands additive so `and` stays the delimiter)
-between-tail        : /"between" additive-expr /"and" additive-expr
-timing-rel          : timing-op setop-expr
-timing-op           : timing-lead? "same" prec? same-tail timing-trail?
-                    | "properly"? "includes" prec-of? timing-trail?
-                    | timing-lead? "properly"? "during" prec-of?
-                    | timing-lead? "properly"? "included" /"in" prec-of?
-                    | timing-lead? quantity-offset? temporal-rel prec-of? timing-trail?
-                    | timing-lead? "properly"? "within" quantity /"of" timing-trail?
-                    | "meets" prec-of?
-                    | "meets" "before" prec-of?
-                    | "meets" "after" prec-of?
-                    | "overlaps" prec-of?
-                    | "overlaps" "before" prec-of?
-                    | "overlaps" "after" prec-of?
-                    | "starts" prec-of?
-                    | "ends" prec-of?
-                    | "in" prec-of | "contains" prec-of
-same-tail           : /"as" | /"or" "before" | /"or" "after"
-timing-lead         : "starts" | "ends" | "occurs"
-timing-trail        : "start" | "end"
-@temporal-rel       : "on" /"or" "before" | "on" /"or" "after" | "before" | "after"
-                    | "before" /"or" "on" | "after" /"or" "on"
-quantity-offset     : quantity offset-qual? | excl-qual quantity
-offset-qual         : "or more" | "or less"
-excl-qual           : "less than" | "more than"
-prec-of             : prec /"of"
-prec                : identifier
-setop-expr          : additive-expr     (@setop-op additive-expr)*
-additive-expr       : multiplicative-expr (@additive-op multiplicative-expr)*
-multiplicative-expr : power-expr        (@multiplicative-op power-expr)*
-power-expr          : type-expr         (@power-op type-expr)*
-type-expr           : unary-expr
-                    | cast-expr
-                    | convert-expr
-                    | unary-expr type-op-tail+
-type-op-tail        : @type-op type-specifier
-                    | "is" "null"
-                    | "is" "not" "null"
-                    | "is" BOOL
-                    | "is" "not" BOOL
-cast-expr           : /"cast" unary-expr /"as" type-specifier
-;; `convert X to <type>` or to a unit: a string, or a calendar word (`to days`, a ConvertQuantity)
-convert-expr        : /"convert" unary-expr /"to" type-specifier | /"convert" unary-expr /"to" STRING
-;; duration-of / component-from / duration-between / difference-between are TERMS (cql.g4), not
-;; primaries: as primaries they would take postfix tails — `duration in hours of Global.F(x)` parsed as
-;; `(duration in hours of Global).F(x)`, `difference in days between A and E.f()` as `(…).f()`
-unary-expr          : @unary-op unary-expr | interval-prefix | duration-of
-                    | component-from | postfix-expr | bare-query | duration-between | difference-between
-                    | minmax | code-selector
-;; interval/list prefix operators
-interval-prefix     : "start" /"of" unary-expr
-                    | "end" /"of" unary-expr
-                    | "width" /"of" unary-expr
-                    | "point" /"from" unary-expr
-                    | "singleton" /"from" unary-expr
-                    | "collapse" unary-expr (/"per" unary-expr)?
-                    | "distinct" unary-expr
-                    | "flatten" unary-expr
-                    | "predecessor" /"of" unary-expr
-                    | "successor" /"of" unary-expr
-                    | "expand" unary-expr (/"per" unary-expr)?
+retrieve         : /"[" (retrieve-context /"->")? named-type (/":" retrieve-filter)? /"]"
+retrieve-context : ref-id (/"." ref-id)*
+retrieve-filter  : code-path code-comparator terminology | bare-terminology
+code-path        : ref-id (/"." ref-id | /"[" simple-literal /"]")*
+simple-literal   : STRING | NUMBER
+code-comparator  : "in" | "=" | "~"
+terminology      : expr
+bare-terminology : expr
 
-postfix-expr        : primary postfix-tail*
-                    | aliased-set-op postfix-tail+
+;; a query: its sources, then clauses. One whose last clause ends in an expression is open
+;; (`query`); one that ends in a sort direction or a sort item that is no open term is closed
+;; (`sorted-query`), as is one of sources alone (`bare-query`)
+query            : sources query-tail
+sorted-query     : sources sorted-tail
+bare-query       : sources
+@sources         : /"from"? source-clause (/"," source-clause)*
+source-clause    : query-source alias
+query-source     : retrieve | qualified-source | /"(" expr /")"
+qualified-source : ref-id (/"." ref-id)*
+;; an alias is a plain name (cql.g4's `alias : identifier`)
+alias            : IDENTIFIER
+query-tail       : expr-clauses | expr-clauses? sort-clause-open
+sorted-tail      : expr-clauses? (sort-clause | sort-clause-dir)
+;; … and sealed: it ends in a sort direction, or in a clause whose expression is sealed
+sealed-query     : sources sealed-tail
+sealed-tail      : expr-clauses? sort-clause-dir | sealed-clauses
+@sealed-clauses  : let-clause? inclusion-clause* where-clause? return-or-agg-sealed
+                 | let-clause? inclusion-clause* where-clause-sealed
+                 | let-clause? inclusion-clause* inclusion-clause-sealed
+                 | let-clause-sealed
+inclusion-clause-sealed : with-clause-sealed | without-clause-sealed
+with-clause-sealed      : /"with" source-clause /"such that" expr-sealed
+without-clause-sealed   : /"without" source-clause /"such that" expr-sealed
+let-clause-sealed       : /"let" (let-item /",")* let-item-sealed
+let-item-sealed         : identifier /":" expr-sealed
+where-clause-sealed     : /"where" expr-sealed
+return-or-agg-sealed    : return-clause-sealed | aggregate-clause-sealed
+return-clause-sealed    : /"return" return-mod? expr-sealed
+aggregate-clause-sealed : /"aggregate" return-mod? identifier starting-clause? /":" expr-sealed
+@expr-clauses    : let-clause inclusion-clause* where-clause? return-or-agg?
+                 | inclusion-clause+ where-clause? return-or-agg?
+                 | where-clause return-or-agg?
+                 | return-or-agg
+inclusion-clause : with-clause | without-clause
+with-clause      : /"with" source-clause /"such that" expr
+without-clause   : /"without" source-clause /"such that" expr
+let-clause       : /"let" let-item (/"," let-item)*
+let-item         : identifier /":" expr
+where-clause     : /"where" expr
+return-or-agg    : return-clause | aggregate-clause
+return-clause    : /"return" return-mod? expr
+return-mod       : "all" | "distinct"
+aggregate-clause : /"aggregate" return-mod? identifier starting-clause? /":" expr
+starting-clause  : /"starting" (STRING | quantity | /"(" expr /")")
+;; a sort item is an expressionTerm; the last one, with no direction after it, may be an open term.
+;; A clause is told by how it ends: in a direction (-dir), in a term, in an open term (-open)
+sort-clause-dir  : /"sort" sort-dir | /"sort" /"by" (sort-any /",")* sort-item-dir
+sort-clause      : /"sort" /"by" (sort-any /",")* sort-item
+sort-clause-open : /"sort" /"by" (sort-any /",")* sort-item-open
+@sort-any        : sort-item | sort-item-dir | sort-item-open
+sort-item-dir    : additive-any sort-dir
+sort-item        : additive-expr
+sort-item-open   : additive-open
+sort-dir         : "asc" | "ascending" | "desc" | "descending"
+
+;; ---- expressionTerm (cql.g4's `expressionTerm`), lowest binding first ---------------------------
+additive-expr       : (add-operand @additive-op)* multiplicative-expr
+multiplicative-expr : (mult-operand @multiplicative-op)* power-expr
+power-expr          : (power-operand @power-op)* unary-expr
+additive-open       : (add-operand @additive-op)* multiplicative-open
+multiplicative-open : (mult-operand @multiplicative-op)* power-open
+power-open          : (power-operand @power-op)* unary-open
+;; an operand that ends in a sealed open term stands where an operator follows it
+multiplicative-sealed : (mult-operand @multiplicative-op)* power-sealed
+power-sealed          : (power-operand @power-op)* unary-sealed
+@add-operand        : multiplicative-expr | multiplicative-sealed
+@mult-operand       : power-expr | power-sealed
+@power-operand      : unary-expr | unary-sealed
+
+;; the prefixes take one operand with its `.member` and `[i]`
+unary-expr          : @polarity-op unary-expr | interval-prefix | component-from | duration-of
+                    | difference-of | postfix-expr
+unary-open          : @polarity-op unary-open | interval-prefix-open | component-from-open
+                    | duration-of-open | difference-of-open | open-term
+unary-sealed        : @polarity-op unary-sealed | interval-prefix-sealed | component-from-sealed
+                    | duration-of-sealed | difference-of-sealed | sealed-open
+interval-prefix      : ("start" | "end" | "width" | "successor" | "predecessor") /"of" unary-expr
+                     | ("singleton" | "point") /"from" unary-expr
+interval-prefix-open : ("start" | "end" | "width" | "successor" | "predecessor") /"of" unary-open
+                     | ("singleton" | "point") /"from" unary-open
+interval-prefix-sealed : ("start" | "end" | "width" | "successor" | "predecessor") /"of" unary-sealed
+                       | ("singleton" | "point") /"from" unary-sealed
+;; year from X, date from X, timezoneoffset from X
+component-from       : component /"from" unary-expr
+component-from-open  : component /"from" unary-open
+component-from-sealed : component /"from" unary-sealed
+component            : "year" | "month" | "week" | "day" | "hour" | "minute" | "second" | "millisecond"
+                     | "date" | "time" | "timezone" | "timezoneoffset"
+;; duration in days of X == days between start of X and end of X
+duration-of          : /"duration" /"in" plural /"of" unary-expr
+duration-of-open     : /"duration" /"in" plural /"of" unary-open
+difference-of        : /"difference" /"in" plural /"of" unary-expr
+difference-of-open   : /"difference" /"in" plural /"of" unary-open
+duration-of-sealed   : /"duration" /"in" plural /"of" unary-sealed
+difference-of-sealed : /"difference" /"in" plural /"of" unary-sealed
+
+;; `.member`, `.f()` and `[i]` after a primary — or after a sealed open term
+postfix-expr        : primary postfix-tail* | sealed-open postfix-tail+
 postfix-tail        : invocation | indexer
 invocation          : /"." (dot-call | dot-member)
-dot-call            : @ref-id /"(" arg-list? /")"
-dot-member          : @ref-id
+dot-call            : fn-id /"(" arg-list? /")"
+dot-member          : ref-id
 indexer             : /"[" expr /"]"
 
 primary             : literal
-                    | case-expr
-                    | interval-selector
-                    | typed-list-selector
-                    | typed-tuple-selector
-                    | braced
-                    | instance-selector
-                    | concept-selector
-                    | retrieve
                     | function-call
                     | member
+                    | interval-selector
+                    | tuple-selector
+                    | instance-selector
+                    | list-selector
+                    | code-selector
+                    | concept-selector
                     | /"(" expr /")"
+                    | convert-expr
+                    | minmax
+                    | case-expr
+                    | per-precision
 
-;; the least and greatest value of a type. A term that takes no `.member` after it: a dot after the
-;; type's name continues the name (`minimum System.Decimal`, cql.g4's namedTypeSpecifier)
-minmax              : "minimum" type-specifier | "maximum" type-specifier
-
-;; instance selectors: Code { code: '…' } / Concept {…} / Quantity {…} / System.ValueSet {…}
-;; A code selector is a term that takes no `.member` after it: a dot after its code system's name
-;; continues the name (`Code '1' from Lib.CS`, cql.g4's codesystemIdentifier)
-code-selector       : /"Code" STRING /"from" term-ref display-clause?
-concept-selector    : /"Concept" /"{" code-selector (/"," code-selector)* /"}" display-clause?
-instance-selector   : "Code" /"{" tuple-body? /"}"
-                    | "Concept" /"{" tuple-body? /"}"
-                    | qualified-id /"{" tuple-body? /"}"
-
-;; duration in <units> of X == <units> between start of X and end of X
-duration-of         : /"duration" /"in" identifier /"of" unary-expr
-;; duration/difference between two temporals. The first operand is an additive-expr (so the `and`
-;; delimiter isn't consumed as logical `and`); the second is ONE term, so an operator after it applies
-;; to the whole (`difference in days between A and B + 1` adds 1 to the difference; `… and B > 5`
-;; compares it) and the text reads one way
-duration-between    : /"duration" /"in" identifier /"between" additive-expr /"and" unary-expr
-;; NOTE: `<units> between A and B` (duration) is NOT a separate production — it parses as
-;; `<identifier> between-tail` at the comparison level and the AST lowering recognises the unit word
-;; (mirroring the reference grammar's context-sensitive durationBetween).
-difference-between   : /"difference" /"in" identifier /"between" additive-expr /"and" unary-expr
-
-;; <precision> from <expr> — component extraction (year/month/…/timezone/date/time from X).
-;; The precision word stays a plain identifier (so calendar units like `year` still work in quantities);
-;; the compiler validates it. `from` is the disambiguating keyword.
-component-from      : identifier /"from" unary-expr
-
-;; `flatten (Q) items."Starts during"(p)`: distinct/flatten of a clause-less query, as a term that takes
-;; postfix tails (the reference translator's reading: Starts during(Flatten(Query(Q items)), p)).
-;; Only with a tail after it (postfix-expr): without one, `distinct (Q) q` is the operator over the query
-aliased-set-op      : ("distinct" | "flatten") source-clause
-
+;; the open terms: each ends with a whole expression
+open-term           : if-expr | set-prefix | per-prefix
 if-expr             : /"if" expr /"then" expr /"else" expr
-case-expr           : /"case" expr? case-item+ case-else? /"end"
+set-prefix          : ("distinct" | "flatten") expr
+per-prefix          : ("expand" | "collapse") expr (/"per" expr)?
+;; … sealed: the last expression does not end in a term, and an operator of expressionTerm follows
+sealed-open         : if-sealed | set-sealed | per-sealed
+if-sealed           : /"if" expr /"then" expr /"else" expr-sealed
+set-sealed          : ("distinct" | "flatten") expr-sealed
+per-sealed          : ("expand" | "collapse") expr-sealed | ("expand" | "collapse") expr /"per" expr-sealed
+;; … per a precision: closed
+per-precision       : ("expand" | "collapse") expr /"per" precision
+
+;; `convert X to <type>` or to a unit: a string, or a calendar word (`to days`)
+convert-expr        : /"convert" expr /"to" (type-specifier | unit)
+;; the least and greatest value of a type
+minmax              : ("minimum" | "maximum") named-type
+case-expr           : /"case" expr? case-item+ case-else /"end"
 case-item           : /"when" expr /"then" expr
 case-else           : /"else" expr
+
+function-call       : ref-id /"(" arg-list? /")"
+arg-list            : expr (/"," expr)*
+member              : ref-id | this-id
+this-id             : "$this" | "$index" | "$total"
 
 interval-selector   : /"Interval" interval-open expr /"," expr interval-close
 interval-open       : "[" | "("
 interval-close      : "]" | ")"
-
-typed-list-selector : /"List" type-arg? /"{" list-body? /"}"
-typed-tuple-selector : /"Tuple" /"{" tuple-body? /"}"
-braced              : /"{" braced-body? /"}" | /"{" ":" /"}"
-braced-body         : tuple-body | list-body
+tuple-selector      : /"Tuple"? /"{" tuple-body /"}"
+tuple-body          : ":" | tuple-element (/"," tuple-element)*
+tuple-element       : ref-id /":" expr
+instance-selector   : named-type /"{" tuple-body /"}"
+list-selector       : (/"List" type-arg?)? /"{" list-body? /"}"
 list-body           : expr (/"," expr)*
-tuple-body          : tuple-element (/"," tuple-element)*
-tuple-element       : @ref-id /":" expr
 type-arg            : /"<" type-specifier /">"
-
-function-call       : identifier /"(" arg-list? /")"
-arg-list            : expr (/"," expr)*
-member              : identifier
-
-;; ---- type specifiers ------------------------------------------------------------------------
-type-specifier      : interval-type | list-type | named-type | tuple-type | choice-type
-named-type          : qualified-id | "Code" | "Concept"
-tuple-type          : /"Tuple" /"{" tuple-type-elt (/"," tuple-type-elt)* /"}"
-tuple-type-elt      : @ref-id type-specifier
-choice-type         : /"Choice" /"<" type-specifier (/"," type-specifier)* /">"
-interval-type       : /"Interval" /"<" type-specifier /">"
-list-type           : /"List" /"<" type-specifier /">"
-
-;; ---- leaves ---------------------------------------------------------------------------------
-qualified-id        : identifier (/"." @ref-id)*
-;; names after "." (members, qualified names, tuple keys) may be keywords: period.start, System.Code
-@ref-id             : identifier | kw-id
-kw-id               : "start" | "end" | "display" | "version" | "by" | "Code" | "Concept" | "sort"
-                    | "context" | "default" | "occurs" | "starts" | "ends" | "expand" | "width" | "point"
-                    | "fluent" | "library" | "parameter" | "valueset" | "codesystem" | "codesystems"
-                    | "called" | "asc" | "desc" | "ascending" | "descending" | "convert" | "private"
-                    | "public" | "singleton" | "collapse" | "distinct" | "flatten" | "all" | "Choice"
-                    | "with" | "without" | "where" | "return" | "exists" | "minimum" | "maximum" | "predecessor" | "successor"
-;; `code`/`concept`/… double as identifiers in many positions
-identifier          : IDENTIFIER | "as" | "is" | "in" | "contains" | "code" | "concept"
+code-selector       : /"Code" STRING /"from" term-ref display-clause?
+concept-selector    : /"Concept" /"{" code-selector (/"," code-selector)* /"}" display-clause?
 
 literal             : ratio | quantity | LONGNUMBER | STRING | BOOL | DATE | DATETIME | TIME | "null"
-;; a ratio literal is quantity : quantity (a NUMBER-led ":" is unambiguous — tuple keys are identifiers)
 ratio               : quantity /":" quantity
 quantity            : NUMBER unit?
-;; cql.g4's unit: a date/time precision word (an IDENTIFIER token here; the lowering holds it to the
-;; calendar words) or a STRING. A keyword is never a unit: `5 in X` is membership and nothing else
-unit                : IDENTIFIER | STRING
+;; a date/time precision word or a string (UCUM)
+unit                : precision | plural | STRING
+
+;; ---- names ----------------------------------------------------------------------------------
+;; (qualifier '.')* identifier
+qualified-id        : identifier (/"." identifier)*
+;; cql.g4's `identifier`: plain, "quoted" or `delimited` — one token
+identifier          : IDENTIFIER
+;; referentialIdentifier: an identifier, or a keyword that may be used as one
+@ref-id             : identifier | kw-id
+;; identifierOrFunctionIdentifier: the name of a function, defined or called after `.`
+@fn-id              : identifier | kw-id | fn-kw
+;; referentialOrTypeNameIdentifier
+@type-name          : identifier | kw-id | type-kw
+type-kw             : "Code" | "Concept"
+;; keywordIdentifier
+kw-id               : "asc" | "ascending" | "by" | "called" | "code" | "codesystem" | "codesystems" | "concept"
+                    | "contains" | "context" | "date" | "default" | "define" | "desc" | "descending" | "display"
+                    | "div" | "end" | "ends" | "except" | "fluent" | "function" | "implies" | "include"
+                    | "includes" | "intersect" | "library" | "meets" | "mod" | "or after" | "or before"
+                    | "or less" | "or more" | "overlaps" | "parameter" | "predecessor" | "private" | "public"
+                    | "start" | "starting" | "starts" | "successor" | "time" | "timezone" | "timezoneoffset"
+                    | "union" | "using" | "valueset" | "version" | "where" | "width" | "xor"
+;; functionIdentifier, less the keywordIdentifiers
+fn-kw               : "after" | "aggregate" | "all" | "and" | "as" | "before" | "between" | "case" | "cast"
+                    | "Code" | "collapse" | "Concept" | "convert" | "day" | "days" | "difference" | "distinct"
+                    | "duration" | "during" | "else" | "exists" | "expand" | BOOL | "flatten" | "from" | "hour"
+                    | "hours" | "if" | "in" | "included in" | "Interval" | "is" | "let" | "List" | "maximum"
+                    | "millisecond" | "milliseconds" | "minimum" | "minute" | "minutes" | "month" | "months"
+                    | "not" | "null" | "occurs" | "of" | "or" | "per" | "point" | "properly" | "return" | "same"
+                    | "singleton" | "second" | "seconds" | "sort" | "such that" | "then" | "to" | "Tuple"
+                    | "week" | "weeks" | "when" | "with" | "within" | "without" | "year" | "years"
 
 ;; ---- operator wrappers ----------------------------------------------------------------------
 implies-op          : "implies"
-and-op              : "and"
-power-op            : "^"
 or-op               : "or" | "xor"
+and-op              : "and"
 membership-op       : "in" | "contains"
 equality-op         : "=" | "!=" | "~" | "!~"
 comparison-op       : "<=" | ">=" | "<" | ">"
-setop-op            : "union" | "intersect" | "except"
+setop-op            : "|" | "union" | "intersect" | "except"
 additive-op         : "+" | "-" | "&"
 multiplicative-op   : "*" | "/" | "div" | "mod"
+power-op            : "^"
 type-op             : "is" | "as"
-unary-op            : "+" | "-" | "not" | "exists"
+polarity-op         : "+" | "-"
+prefix-op           : "not" | "exists"
