@@ -17,9 +17,10 @@ operators, `if`/`case`. Layers:
 - `cql/parser/` — a **fork-and-extend** of `fhirpath/parser/` (brag grammars can't be imported): a
   `br-parser-tools` `lexer.rkt` (CQL keywords, `'…'` strings, `"…"` delimited ids, `42L` longs), a
   `#lang brag` `grammar.rkt` (a superset precedence cascade + library/definition/interval/list/tuple/
-  if/case productions), prefab `ast.rkt` + `lower` (the fhirpath pattern), a memoized `parse.rkt`
-  (`parse-cql` → `Result<cql-library>`, `parse-cql-expr` for bare-expression fragments), and
-  `descent.rkt`, the hand-written reader that gives brag's datum fast (below, "Read by descent").
+  if/case productions: the PUBLISHED grammar, loaded by the tests alone), `descent.rkt` (THE parser,
+  written by hand: the grammar's tree, or the token it refuses — at the end, "The parser that runs
+  is written by hand"), prefab `ast.rkt` + `lower` (the fhirpath pattern), a memoized `parse.rkt`
+  (`parse-cql` → `Result<cql-library>`, `parse-cql-expr` for bare-expression fragments).
 - `cql/elm/` — prefab ELM node structs (`ast.rkt`; binary/n-ary/unary operators share the ELM
   OperatorExpression shape via generic `elm-nary`/`elm-unary` carrying the ELM type string) + `json.rkt`
   emitting **canonical ELM JSON** via `racket/json` (NOT `serialize/to-json.rkt`, which is FHIR-specific);
@@ -141,7 +142,8 @@ operators, `if`/`case`. Layers:
   of a set operator only (on the left it would end a greedy where/aggregate body early — a TCK test
   caught that). Libraries parse DEFINITION BY DEFINITION (`parse.rkt` splits the token stream before
   each definition keyword in column 0): brag's CFG parser is superlinear, FHIRHelpers took seconds whole
-  (descent reads it in 17 ms now; the chunk stays the unit of caching and of brag's error report).
+  (descent reads it in 17 ms now; the chunk stays the unit of caching and of an error's wording:
+  "the definition ends after …").
 - **Typed translation over a data model** (`compile.rkt`, `model/`): `using FHIR version '4.0.1'` loads
   the reference translator's own FHIR ModelInfo (`model/fhir-modelinfo-4.0.1.xml.gz`, cqframework,
   Apache-2.0; `model/gen-modelinfo.rkt` derives the compact `fhir-4.0.1.rktd` that
@@ -580,7 +582,9 @@ operators, `if`/`case`. Layers:
     when the data's FHIR version is not the library's (FHIR JSON does not state its version; a
     workspace already refuses the mismatch).
 
-- **Read by descent, held to the grammar** (2026-11-14). The owner: keep brag "for testing since it
+- **Read by descent, held to the grammar** (2026-11-14; superseded on 2026-12-07 — descent reads
+  every text and brag is loaded by the tests alone: "The parser that runs is written by hand", at
+  the end. What follows is as it was then). The owner: keep brag "for testing since it
   helps tie the implementation to the published antlr grammar". So `parser/grammar.rkt` (brag, the
   port of cql.g4) stays the definition of CQL text, and `parser/descent.rkt` (`descend-library`)
   reads it fast: recursive descent over a chunk's tokens, rule by rule, producing EXACTLY the datum
@@ -694,7 +698,8 @@ operators, `if`/`case`. Layers:
   from TEXT: since the same day it is translated when the engine is built (below, "The libraries
   the engine ships").
 
-- **The grammar's parser loads when a chunk needs it** (2026-11-29): parser/parse.rkt required
+- **The grammar's parser loads when a chunk needs it** (2026-11-29; since 2026-12-07 no program
+  loads it at all): parser/parse.rkt required
   brag's parser of grammar.rkt with the module, though descent reads all but a few forms and
   every text without a mistake in them: 76 ms of each process that reads CQL text (`raco cql`,
   the workspace, fhir-api). It is `lazy-require`d (`g:parse-to-datum`), as fhirpath's is; the two
@@ -942,3 +947,100 @@ operators, `if`/`case`. Layers:
   - Named, not done: the classes of the guides a guide depends on (the reference's QI-Core
     document has US Core's vital signs); the workspace does not derive a model from its FSH
     profiles yet (it makes one from logical models).
+
+- **The parser that runs is written by hand; the brag grammar publishes what it reads**
+  (2026-12-07; the owner, of sql-on-fhir and then of every language: "I want the actual parse to
+  be based on the hand written one for performance. Antlr and brag are means as ways to publish
+  the grammar and should be shown as equivalent to the faster parser"). descent.rkt only ACCEPTED:
+  a text with a mistake in it, and every text of a form the grammar read two ways, went to brag.
+  - **descent.rkt reads every text, and says which token it refuses.** `descend-library` answers
+    the grammar's tree or `(refused at)`: the index of the first token no CQL text could hold
+    where it stands, the number of tokens when the text ends too soon. Nearly every choice is
+    decided by the next token or two. Where the grammar is not decided so, the parser chooses and
+    can come back (`either`: the first reading, and the second when the text cannot be finished
+    with the first), a closing bracket settles the choices made inside it (`settled`), and the
+    token refused is the farthest one any reading reached (`refuse`, `note!` for a reading ruled
+    out by looking ahead: `1 :` ends too soon, a ratio wants its number). One parse returns to a
+    choice at most `current-returns` times (10,000: a text with forty unsettled choices and a
+    mistake after them all takes 0.1 s; no text of the corpora or of the test needs fifty).
+  - **parse.rkt** makes the diagnostic from that token with the foundation's `refusal-diagnostic`
+    (`refusal`: `unexpected `)``, `the definition ends after `+``). Gone: the brag fallback
+    (`read-datum`'s second half, `parse-cql/brag`, `parse-cql-expr/brag`, `current-brag-reader`),
+    `parse-long-list`, the lazy require of grammar.rkt, the ran-out probe. Its `grammar-tree`
+    submodule is the only place grammar.rkt is required: `brag-answer` is what the published
+    grammar says of the same tokens — its tree, or the token brag stops at, with "the last token
+    cannot stand" told from "more is needed" exactly (one more token after the last: more was
+    needed when brag then reads the text or stops at the added token).
+  - **The grammar, narrowed where one rule could say what was read two ways** (the coordinator's
+    rule for the family: cql.g4's reading, by the grammar, not brag's scheduling imitated).
+    `unit : IDENTIFIER | STRING` and `alias : IDENTIFIER` (cql.g4: a keyword is no unit and no
+    alias — `5 in X` and `X in Y` are membership and nothing else; they were `identifier`, which
+    takes `as` `is` `in` `contains` `code` `concept`). `minmax` and `code-selector` are
+    unary-expr alternatives, not primaries: a dot after the type or the code system continues
+    its NAME (`minimum System.Decimal`, `Code '1' from Lib."CS"`: cql.g4's namedTypeSpecifier
+    and codesystemIdentifier) and nothing is called on one without brackets. `aliased-set-op`
+    (`distinct (Q) q`) is a postfix-expr only with a tail after it (`.f()`, `[i]`); alone it is
+    the operator over the query, the same value. The last operand of `duration in … between A
+    and B` / `difference in … between A and B` is one term (`unary-expr`), so an operator after
+    B applies to the whole — what brag read, now by rule.
+  - **Still read two ways by the grammar; the parser takes cql.g4's reading** (the first
+    alternative that reads the text; descent.rkt's head lists them): a query clause after a
+    query at the end of an enclosing query's clause is the INNER query's (`[A] a where exists
+    [B] b return 1`: the return is B's); a comma after a let item, a `sort by` item or a `from`
+    source continues that clause before it separates the enclosing list's or tuple's elements;
+    `return distinct X` (the modifier); `starts`/`ends` before a quantity and a relation (the
+    lead and the offset); a colon and a number after a number (a ratio). brag's parser takes
+    whichever of its parallel attempts finishes first, which follows no rule of the grammar:
+    it answers otherwise on 227 of the test's 89,876 texts (222 a clause after a nested query,
+    2 a let item's comma, 1 a sort item's, 2 a from source's), on none of the libraries'
+    definitions and none of the HL7 suites' expressions. For those texts the test checks the
+    parser's tree against the grammar file itself (`derives?`).
+  - **Held** (`tests/descent-test.rkt`, 147 s; brag takes 1 to 2 ms a text): the parser brag
+    builds from grammar.rkt gives the same tree, or refuses at the same token, over every
+    distinct definition chunk of every library (4,538; five longer than 400 tokens are read by
+    the parser in use alone), the HL7 suites' 2,161 expressions and outputs, 2,770 generated
+    expressions, 1,591 chunks of generated libraries, 4,709 token soups, a generated group for
+    each form above (2,725), 3,221 mutants (a token removed, doubled, swapped, replaced), EVERY
+    sequence of up to two tokens of the 138 kinds of token (19,182), every
+    three of thirty kinds (27,000) and every four of eleven (14,641), and 7,338 short sequences
+    as a library: 89,876 texts, 11,514 the same tree, 78,135 refused at the same token, 0
+    against the law. Two token kinds have no rule (`;`, `|`): brag refuses a text that holds one
+    before it reads, with no place; there the law asks only that both refuse. In a fresh
+    namespace, parsing right and wrong texts leaves grammar.rkt, brag and its parser generator
+    undeclared. A planted slip (the two operands of `between` swapped) put 367 texts against
+    the law in five groups and failed one of descent.rkt's own tests. The short sequences found
+    the real ones: a ratio's colon, a tuple element's, `before or`, a code path's comparator
+    and `[distinct` each refused one token early until `note!`.
+  - **What changed for a user** (every answer of the old and the new parser over the 190
+    library files and 84,624 test texts was compared: 77,465 the same; no library file's AST
+    changed). Messages: an expression that ends too soon says so (`1 +`: "the expression ends
+    after `+`"; it was "unexpected `+`" — the probe never ran for expressions: 4,484 texts); an
+    empty expression is "the expression is empty" (it was "<input>:1:1: unexpected `:`", the
+    colon of the wrapper); a text with `;` or `|` is refused at the first token that cannot
+    stand, with its place (it was "unexpected |;| `;`" with none); a number before a keyword
+    name (`5 is`) is an ordinary refusal, not the bare-unit message. A refusal's place moved on
+    451 texts, always EARLIER: where the old, wider grammar read on (through a keyword as an
+    alias, mostly). Readings: 1,009 generated texts that were read are refused (946 a keyword as an
+    alias: `from A.b.c in where …`; 22 `distinct X in`; 17 a tail after `minimum T`; 12 after a
+    code selector; 7 an operator after `between … and B` inside a cast or a sort item; 5
+    several of these), 283 are read otherwise (225 by the choice between two readings, where
+    brag's was not cql.g4's; 25 `maximum FHIR.Quantity` — it was the property `Quantity` of
+    `maximum FHIR`; 22 `Code '1' from L."CS"` — it was the property `CS` of a code in system
+    `L`; 11 `[A] in + 1`, now membership), 4 that were the bare-unit error are read (`5 in - 1
+    is null`).
+  - **Measured** (one machine, the two parsers in alternate processes, the least of five; cold
+    caches): all 190 `.cql` files 1,603 -> 781 ms; the suites' 2,161 expressions 71 -> 65 ms;
+    433 expressions with a mistake 1,190 -> 18 ms; the first mistake in a process 76 ms (it
+    loaded brag's tables) -> under 1 ms; loading the parser 83 ms either way. `raco test .`
+    3 min 03 s -> 3 min 57 s (the law reads 89,876 texts with brag, where the old test read
+    about 12,900). Every floor where it was: TCK 1820/1823, ELM 786/803, QI-Core 1938/2144 and
+    188/190, QDM 559/723, 31/31, 16/26, eCQM 71/76, the evaluators 0 differ; suite 1,047 ->
+    1,110 tests.
+  - **Found, left as they are** (each is the grammar's, older than this work, and changing it
+    changes values): `difference in days between A and B + 1` adds 1 to the difference, where
+    cql.g4 adds it to B (and where `days between A and B + 1`, the same thing without
+    `difference in`, already does); `1 + 2 is null` is `1 + (2 is null)` (the cascade has the
+    type operators below arithmetic; cql.g4 has them above); a chunk is read as several
+    definitions, so `define X: 5 code "C" …` goes on into a code definition and a mistake after
+    a stray `code` or `concept` is said of the token after it. A change to the language is now
+    made twice, in descent.rkt and in grammar.rkt; the test fails until they agree.

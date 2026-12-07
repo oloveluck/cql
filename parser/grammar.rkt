@@ -2,6 +2,17 @@
 
 ;; CQL grammar (https://cql.hl7.org/), expression + definition subset, translated to brag.
 ;;
+;; THIS FILE PUBLISHES THE GRAMMAR; IT IS NOT WHAT RUNS. The parser in use is descent.rkt, written
+;; by hand, a function to a rule of this file. No program loads this module: the tests do
+;; (tests/descent-test.rkt, through parse.rkt's `grammar-tree` submodule), and hold the parser brag
+;; builds from it to the parser in use — the same tree, or a refusal at the same token. A change
+;; to the language is made in both files; the test fails until they agree.
+;;
+;; Where a rule could be written so that a text reads one way, it is (the notes at `alias`, `unit`,
+;; `unary-expr`, `postfix-expr`, `duration-between`). A few texts still read two ways by these
+;; rules — which query takes a clause, which bracket a comma; descent.rkt's head lists them and
+;; says which reading is taken (cql.g4's).
+;;
 ;; Like the FHIRPath grammar this is a precedence cascade (brag has no precedence directives):
 ;; lowest-binding (implies) at the entry, highest (postfix/index) at the leaves. Punctuation is
 ;; hidden with `/`; operator-keyword wrappers are spliced with `@` so the operator surfaces inline
@@ -64,7 +75,9 @@ code-path           : @ref-id (/"." @ref-id)*
 code-comparator     : "in" | "=" | "~"
 terminology         : postfix-expr
 qualified-source    : identifier (/"." @ref-id)+
-alias               : identifier
+;; an alias is a plain name (cql.g4's `alias : identifier`): the keywords that are names elsewhere
+;; (`in`, `is`, …) are not aliases, so `X in Y` is membership and nothing else
+alias               : IDENTIFIER
 query-tail          : let-clause+ inclusion-clause* where-clause? return-or-agg? sort-clause?
                     | inclusion-clause+ where-clause? return-or-agg? sort-clause?
                     | where-clause return-or-agg? sort-clause?
@@ -159,6 +172,7 @@ convert-expr        : /"convert" unary-expr /"to" type-specifier | /"convert" un
 ;; `(duration in hours of Global).F(x)`, `difference in days between A and E.f()` as `(…).f()`
 unary-expr          : @unary-op unary-expr | interval-prefix | duration-of
                     | component-from | postfix-expr | bare-query | duration-between | difference-between
+                    | minmax | code-selector
 ;; interval/list prefix operators
 interval-prefix     : "start" /"of" unary-expr
                     | "end" /"of" unary-expr
@@ -173,6 +187,7 @@ interval-prefix     : "start" /"of" unary-expr
                     | "expand" unary-expr (/"per" unary-expr)?
 
 postfix-expr        : primary postfix-tail*
+                    | aliased-set-op postfix-tail+
 postfix-tail        : invocation | indexer
 invocation          : /"." (dot-call | dot-member)
 dot-call            : @ref-id /"(" arg-list? /")"
@@ -181,25 +196,24 @@ indexer             : /"[" expr /"]"
 
 primary             : literal
                     | case-expr
-                    | aliased-set-op
                     | interval-selector
                     | typed-list-selector
                     | typed-tuple-selector
                     | braced
-                    | minmax
                     | instance-selector
-                    | code-selector
                     | concept-selector
                     | retrieve
                     | function-call
                     | member
                     | /"(" expr /")"
 
-;; duration/difference between two temporals (operands are additive-expr so the `and` delimiter isn't
-;; consumed as logical `and`, and the whole thing binds tighter than comparison — `months between A and B > 5`)
+;; the least and greatest value of a type. A term that takes no `.member` after it: a dot after the
+;; type's name continues the name (`minimum System.Decimal`, cql.g4's namedTypeSpecifier)
 minmax              : "minimum" type-specifier | "maximum" type-specifier
 
 ;; instance selectors: Code { code: '…' } / Concept {…} / Quantity {…} / System.ValueSet {…}
+;; A code selector is a term that takes no `.member` after it: a dot after its code system's name
+;; continues the name (`Code '1' from Lib.CS`, cql.g4's codesystemIdentifier)
 code-selector       : /"Code" STRING /"from" term-ref display-clause?
 concept-selector    : /"Concept" /"{" code-selector (/"," code-selector)* /"}" display-clause?
 instance-selector   : "Code" /"{" tuple-body? /"}"
@@ -208,11 +222,15 @@ instance-selector   : "Code" /"{" tuple-body? /"}"
 
 ;; duration in <units> of X == <units> between start of X and end of X
 duration-of         : /"duration" /"in" identifier /"of" unary-expr
-duration-between    : /"duration" /"in" identifier /"between" additive-expr /"and" additive-expr
+;; duration/difference between two temporals. The first operand is an additive-expr (so the `and`
+;; delimiter isn't consumed as logical `and`); the second is ONE term, so an operator after it applies
+;; to the whole (`difference in days between A and B + 1` adds 1 to the difference; `… and B > 5`
+;; compares it) and the text reads one way
+duration-between    : /"duration" /"in" identifier /"between" additive-expr /"and" unary-expr
 ;; NOTE: `<units> between A and B` (duration) is NOT a separate production — it parses as
 ;; `<identifier> between-tail` at the comparison level and the AST lowering recognises the unit word
 ;; (mirroring the reference grammar's context-sensitive durationBetween).
-difference-between   : /"difference" /"in" identifier /"between" additive-expr /"and" additive-expr
+difference-between   : /"difference" /"in" identifier /"between" additive-expr /"and" unary-expr
 
 ;; <precision> from <expr> — component extraction (year/month/…/timezone/date/time from X).
 ;; The precision word stays a plain identifier (so calendar units like `year` still work in quantities);
@@ -220,7 +238,8 @@ difference-between   : /"difference" /"in" identifier /"between" additive-expr /
 component-from      : identifier /"from" unary-expr
 
 ;; `flatten (Q) items."Starts during"(p)`: distinct/flatten of a clause-less query, as a term that takes
-;; postfix tails (the reference translator's reading: Starts during(Flatten(Query(Q items)), p))
+;; postfix tails (the reference translator's reading: Starts during(Flatten(Query(Q items)), p)).
+;; Only with a tail after it (postfix-expr): without one, `distinct (Q) q` is the operator over the query
 aliased-set-op      : ("distinct" | "flatten") source-clause
 
 if-expr             : /"if" expr /"then" expr /"else" expr
@@ -271,7 +290,9 @@ literal             : ratio | quantity | LONGNUMBER | STRING | BOOL | DATE | DAT
 ;; a ratio literal is quantity : quantity (a NUMBER-led ":" is unambiguous — tuple keys are identifiers)
 ratio               : quantity /":" quantity
 quantity            : NUMBER unit?
-unit                : identifier | STRING
+;; cql.g4's unit: a date/time precision word (an IDENTIFIER token here; the lowering holds it to the
+;; calendar words) or a STRING. A keyword is never a unit: `5 in X` is membership and nothing else
+unit                : IDENTIFIER | STRING
 
 ;; ---- operator wrappers ----------------------------------------------------------------------
 implies-op          : "implies"
