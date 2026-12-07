@@ -1061,10 +1061,25 @@
                                                           (model-name m) (model-version m) (model-target-url m)))))))
 (define (strip-ns q) (let ([x (regexp-match #rx"^[^.]+[.](.*)$" q)]) (if x (cadr x) q)))
 ;; physical-name : model class -> the target model's class, unqualified ("Observation" for a profile
-;; whose target is Observation; "Encounter.Participant" for a nested class)
+;; whose target is Observation; "Encounter.Participant" for a nested class). A class that names no
+;; target and is no class of the target model under its own name is read as the class it is built
+;; on: US Core's `RaceExtension` (base `USCore.Extension`) is a FHIR Extension. Taken for a FHIR
+;; class `RaceExtension`, its elements had no type, the conditions of a mapping below it
+;; (`%parent.extension[url='text']`) compared values that were not converted, and
+;; `Patient.race.text` read nothing.
 (define (physical-name m cls)
-  (define ci (model-class m cls))
-  (or (and ci (class-info-target ci)) (strip-ns cls)))
+  (define tm (target-model m))
+  (define (target-class? name) (and (model-class tm (string-append (model-name tm) "." name)) #t))
+  (let loop ([c cls] [fuel 16])
+    (define ci (model-class m c))
+    (define plain (strip-ns c))
+    (cond [(and ci (class-info-target ci))]
+          [(or (not ci) (zero? fuel) (target-class? plain)) plain]
+          [(let ([b (class-info-base ci)]) (and (string? b) (model-class m b) b)) => (lambda (b) (loop b (sub1 fuel)))]
+          ;; a base the model names without declaring a class for it (a model derived from a
+          ;; guide's package declares the classes its profiles use): the target's class of that name
+          [(let ([b (class-info-base ci)]) (and (string? b) (target-class? (strip-ns b)) (strip-ns b)))]
+          [else plain])))
 (define (physical-class m cls) (string-append (model-name (target-model m)) "." (physical-name m cls)))
 
 ;; mapped-element? : CType name -> boolean   an element of a mapping model's class with a mapping

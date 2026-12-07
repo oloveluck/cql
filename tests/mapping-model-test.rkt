@@ -95,3 +95,27 @@
                   '()))
   (check-equal? (format "~a" (rlib-value rl "Smoking"))
                 "(#(struct:cql-concept (#(struct:cql-code 449868002 http://snomed.info/sct #f #f)) #f))"))
+
+;; An element INSIDE an extension, by the reference's own mapping (US Core's RaceExtension:
+;; `text` is `%parent.extension[url='text'].value.value`). The class names no target and is no
+;; FHIR class: it is the class it is built on, FHIR's Extension. Read as a FHIR class of its own
+;; name, the condition compared an unconverted `url` and every such element was null.
+(test-case "a US Core library: what is inside an extension, by the reference's mappings"
+  (define race "http://hl7.org/fhir/us/core/StructureDefinition/us-core-race")
+  (define text (string-append "library R version '1'\nusing USCore version '6.1.0'\ninclude FHIRHelpers version '4.0.1'\n"
+                              "context Patient\n"
+                              "define Url: Patient.race.url\n"
+                              "define Text: Patient.race.text\n"
+                              "define Category: Patient.race.ombCategory\n"))
+  (define rl (run text (list (hasheq 'resourceType "Patient" 'id "p"
+                                     'extension (list (hasheq 'url race
+                                                              'extension (list (hasheq 'url "ombCategory"
+                                                                                       'valueCoding (hasheq 'system "urn:oid:2.16.840.1.113883.6.238" 'code "2106-3"))
+                                                                               (hasheq 'url "text" 'valueString "White"))))))
+                  '()))
+  (check-equal? (rlib-value rl "Url") race)
+  (check-equal? (rlib-value rl "Text") "White")
+  (check-equal? (format "~a" (rlib-value rl "Category")) "(#(struct:cql-code 2106-3 urn:oid:2.16.840.1.113883.6.238 #f #f))")
+  ;; the condition converts the FHIR value it compares
+  (define elm (parameterize ([current-library-resolver res]) (ok-value (compile-library (lib text)))))
+  (check-regexp-match #rx"\"name\":\"ToString\"" (jsexpr->string (hash-ref (hash-ref (statement elm "Text") 'operand) 'where))))

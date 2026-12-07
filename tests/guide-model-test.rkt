@@ -108,7 +108,10 @@
        ;; an extension by its slice's name, and what is inside it by its own
        "define Family: Patient.name.family\n"
        "define Categories: [USCoreBloodPressureProfile] B return Count(B.category)\n"
-       "define RaceUrl: Patient.race.url\n"))))
+       "define RaceUrl: Patient.race.url\n"
+       ;; … and an element inside the extension by ITS slice's name
+       "define RaceText: Patient.race.text\n"
+       "define RaceCategory: Patient.race.ombCategory\n"))))
   (define rl (load-runtime-library library #:resolver bundled-library #:data (resources->data data)))
   (define (number v) (and (pair? v) (format "~a" (car v))))
   (check-regexp-match #rx"120" (number (rlib-value rl "Systolic")))
@@ -116,8 +119,6 @@
   (check-regexp-match #rx"^[(][^x]*vital-signs[^x]*[)]$" (format "~a" (rlib-value rl "Vital")) "the one category the slice names")
   (check-equal? (rlib-value rl "Categories") '(2))
   (check-equal? (rlib-value rl "RaceUrl") race)
+  (check-equal? (rlib-value rl "RaceText") "White")
+  (check-regexp-match #rx"2106-3" (format "~a" (rlib-value rl "RaceCategory")))
   (check-equal? (rlib-value rl "Family") '("Chalmers")))
-
-;; Named, not done: an element INSIDE an extension read by its slice's name (`Patient.race.text`,
-;; the reference's own mapping `%parent.extension[url='text'].value.value`) reads nothing: the
-;; compiler does not yet apply a mapping whose `%parent` is itself a mapped value.

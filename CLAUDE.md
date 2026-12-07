@@ -927,8 +927,18 @@ operators, `if`/`case`. Layers:
   - **By use** (the same test; fhir-examples' `examples/guide-language/Diary.cql`): `[HomeReading] R
     where (R.systolic.value as Quantity) > 130 'mm[Hg]'`, `R.arm`, `Patient.clinicNumber.value`,
     `B.VSCat` (the one category, where `B.category` holds two).
-  - Named, not done: an element INSIDE an extension read by its slice's name (`Patient.race.text`:
-    the reference's own mapping, `%parent.extension[url='text'].value.value`) reads nothing — the
-    compiler does not apply a mapping whose `%parent` is itself a mapped value; the classes of the
-    guides a guide depends on (the reference's QI-Core document has US Core's vital signs); the
-    workspace does not derive a model from its FSH profiles yet (it makes one from logical models).
+  - **An element inside an extension** (2026-12-07; `Patient.race.text`, `Patient.race.ombCategory`:
+    the reference's own mappings, `%parent.extension[url='text'].value.value`). It read nothing,
+    under the derived model AND under the shipped US Core model, and the cause was not the one
+    first named ("a mapping whose `%parent` is itself a mapped value" is applied): the class
+    (`RaceExtension`) names no target and is no FHIR class, and `physical-name` (compile.rkt) took
+    it for a FHIR class of its own name. Its elements then had no type, the mapping's condition
+    compared `url` unconverted (no `FHIRHelpers.ToString`), and nothing matched. A class with no
+    target that is no class of the target model is the class it is built on (its base, followed
+    up; a base the model names without declaring — the derived model's `Derived.Extension` — is
+    the target's class of that name). `tests/mapping-model-test.rkt` (the shipped model: the
+    text, the category code, the conversion in the ELM), `tests/guide-model-test.rkt` (the
+    derived one). The QI-Core and QDM corpora are where they were.
+  - Named, not done: the classes of the guides a guide depends on (the reference's QI-Core
+    document has US Core's vital signs); the workspace does not derive a model from its FSH
+    profiles yet (it makes one from logical models).
