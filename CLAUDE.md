@@ -1344,3 +1344,31 @@ operators, `if`/`case`. Layers:
   - The population bench cannot time Cervical or Diabetes: it requires every copy to match its
     case's MeasureReport, and 11 Cervical cases point to MADiE's pre-export patient id (the compare
     harness repairs that) and 2 Diabetes cases are the known disagreements.
+
+- **Names and keys resolved once a library** (2026-12-11; EXPERIMENTS.md, the section of that name;
+  the fhir repository's `docs/ir-optimization-plan.md`, M3). Measured first: on the population
+  route (four records a patient, 26 retrieves, 54 references) the time was look-ups by TEXT redone
+  for every patient, not operators or calls.
+  - **interp.rkt**: a library's definitions, parameters and terms are a `slot-index` (name -> slot,
+    and what stands there) made once in `library-tables`; a runtime library's table is
+    `(lazy-table index make)` over a vector; `table-reader` keeps a reference's slot with the
+    library's index, `target-reader` an alias's slot among the includes (`make-rlib #:included`:
+    run.rkt gives the included runtime libraries in the library's own order). `table-ref` and
+    `target-lib` still answer by name (the tree walker, `rlib-value`).
+  - A call site's cache is keyed by the library's function table (`rlib-funcs`, shared by every
+    patient's runtime library), and `rlib-overloads` is the library's shared table.
+  - **A retrieve has a plan** (`retrieve-plan`, a weak table by the node): class, `code-reader`,
+    the mapped value sets' reader, and its Keys — `class-key`, `property-key`: opaque objects
+    standing for (model, class) and (model, class, property, kind) in `runtime-typed` and
+    `runtime-retrieves`, which hash them by identity. `runtime-resources` takes the class Key
+    (made from the model and name when not given). No record of the class: the codes are
+    evaluated (their error is raised) and nothing is filtered. A retrieve with codes and no code
+    property is a `fail` naming it (it was a contract violation of `string-split`).
+  - run.rkt's linker knows a library by an object standing for its name and version
+    (`linked-name`), found from the library by identity.
+  - Measured: Controlling High Blood Pressure 305–322 -> 215–218 µs a patient, Breast Cancer
+    Screening 216–243 -> 148–155. The IR route is now 0 to 5% behind the default on those
+    (it reads the same slots), and still 3.5x ahead on a whole patient: which is the default is
+    the owner's to decide.
+  - Not built, by count: function inlining (4% of a patient), typed operators; a retrieve's date
+    filter from an index has no workload here to be measured on.

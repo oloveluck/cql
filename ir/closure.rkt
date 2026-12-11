@@ -65,23 +65,35 @@
      (define n (lit-of name))
      (define read (table-reader n (lambda () (format "unknown reference ~a" n))))
      (lambda (fr ctx focus) (force-value (read (ienv-defs ctx))))]
+    [(ir-call 'cql.def-in (list (? ir-lit? lib) (? ir-lit? name)) _)
+     (define n (lit-of name))
+     (define target (target-reader (lit-of lib)))
+     (define read (table-reader n (lambda () (format "unknown definition ~a" n))))
+     (lambda (fr ctx focus)
+       (define rl (target ctx))
+       (in-library rl (lambda () (force-value (read (rlib-defs rl))))))]
     [(ir-call 'cql.param (list (? ir-lit? name) (? ir-lit? lib)) _)
-     (define n (lit-of name)) (define l (lit-of lib))
+     (define n (lit-of name)) (define target (target-reader (lit-of lib)))
      (define read (table-reader n (lambda () (format "unknown parameter ~a" n))))
      (lambda (fr ctx focus)
-       (define rl (target-lib ctx l))
+       (define rl (target ctx))
        (if rl (force-value (read (rlib-params rl))) ((operation 'cql.fail) ctx (format "parameter ~a has no value" n))))]
     [(ir-call 'cql.term (list (? ir-lit? kind) (? ir-lit? name) (? ir-lit? lib)) _)
-     (define k (lit-of kind)) (define n (lit-of name)) (define l (lit-of lib))
+     (define k (lit-of kind)) (define n (lit-of name)) (define target (target-reader (lit-of lib)))
      (define read (table-reader n (lambda () (format "unknown ~a ~a" k n))))
      (lambda (fr ctx focus)
-       (define rl (target-lib ctx l))
+       (define rl (target ctx))
        (if rl (force-value (read (rlib-terms rl))) ((operation 'cql.fail) ctx (format "~a ~a needs a library" k n))))]
     [(ir-call 'cql.call (list* (? ir-lit? name) (? ir-lit? lib) (? ir-lit? sig) args) _)
      (define n (lit-of name)) (define l (lit-of lib)) (define s (lit-of sig))
      (define cs (compile-all args frames run))
      (define site (and (not (experiment-off? "CALL_SITE_CACHE")) (box #f)))
-     (lambda (fr ctx focus) (call-function ctx n l s (cs fr ctx focus) run site))]
+     (define target (target-reader l))
+     (lambda (fr ctx focus)
+       (define args (cs fr ctx focus))
+       (if (ienv-lib ctx)
+           (call-library-function (target ctx) n args s ctx run site)
+           (call-function ctx n l s args run site)))]
     [(ir-call op operands _)
      (define f (operator-impl op))
      (if f (compile-operator f (map C operands)) (compile-call (operation op) (map C operands)))]

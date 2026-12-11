@@ -54,7 +54,7 @@
           [generic-codes (-> model-node? string? (listof cql-code?))]
           [run-library (-> elm-library? hash?)]     ; def-name(string) -> interpreted CqlValue
           [make-ienv   (->* () (#:defs hash? #:operands hash?) ienv?)]
-          [make-rlib   (-> elm-library? hash? (or/c runtime? #f) hash? rlib?)]
+          [make-rlib   (->* (elm-library? hash? (or/c runtime? #f) hash?) (#:included (or/c #f (listof rlib?))) rlib?)]
           [rlib-value  (-> rlib? string? cql-value?)]
           ;; rlib-eval : one ELM expression in a library's context (its definitions, functions,
           ;; terms and runtime): what an explanation evaluates a definition's parts with
@@ -119,13 +119,23 @@
 ;; read as the model's nodes. The data is asked for the class's name and the model (a source that
 ;; scopes a patient's records by the model's relationships needs it); a one-argument source is
 ;; asked for the name alone.
-(define (runtime-resources rt m type)
-  (hash-ref! (runtime-typed rt) (cons m type)
+(define (runtime-resources rt m type [ck (class-key m type)])
+  (hash-ref! (runtime-typed rt) ck
              (lambda ()
                (define data (runtime-data rt))
                (define qualified (string-append (model-name m) "." type))
                (for/list ([r (in-list (if (procedure-arity-includes? data 2) (data type m) (data type)))])
                  (record->node m r qualified)))))
+;; A Key stands for a model's class, or for a kind of answer about a property of it (the records
+;; filtered by codes, by a mapped value set, grouped by code), in a runtime's caches: one object for
+;; each, made once and found by identity. The caches were keyed by lists of the model and the texts
+;; (200 to 300 ns a look-up to hash them, several look-ups a retrieve, a retrieve some 25 times a
+;; patient: a quarter of a patient with a handful of records).
+(struct key ())
+(define class-keys (make-weak-hasheq))        ; model -> (hash class-name -> Key)
+(define (class-key m type) (hash-ref! (hash-ref! class-keys m make-hash) type key))
+(define property-keys (make-weak-hasheq))     ; class Key -> (hash (cons kind property) -> Key)
+(define (property-key ck kind property) (hash-ref! (hash-ref! property-keys ck make-hash) (cons kind property) key))
 ;; runtime-vocabulary : Runtime url -> Vocabulary | #f
 (define (runtime-vocabulary rt url)
   (hash-ref! (runtime-vocabularies rt) url
@@ -133,17 +143,17 @@
                (define members ((runtime-valueset rt) url))
                (and members
                     (vocabulary members (delay-value (lambda () (for/hash ([k (in-hash-keys members)]) (values (cdr k) #t)))))))))
-;; runtime-retrieve : Runtime type code-property codes-value (-> (listof FhirNode)) -> (listof FhirNode)
-(define (runtime-retrieve rt type property w compute)
-  (define by-codes (hash-ref! (runtime-retrieves rt) (cons type property) make-hasheq))
-  (hash-ref! by-codes w compute))
+;; runtime-retrieve : Runtime Key codes-value (-> (listof FhirNode)) -> (listof FhirNode)   the
+;; records the Key's question answers for a codes value, computed once a runtime
+(define (runtime-retrieve rt k w compute)
+  (hash-ref! (hash-ref! (runtime-retrieves rt) k make-hasheq) w compute))
 
 ;; An Rlib is a compiled library ready to run: its definitions (memoised promises), functions (by
 ;; name, overloads in order), parameters, terminology definitions, and the Rlibs of its includes.
 ;; first-funcs: name -> the first overload (the function table an expression in the library sees),
 ;; built once instead of per call; overloads: (cons name signature) -> the overload that signature
 ;; picks (value-independent, so memoised).
-(struct rlib (name defs funcs params terms includes rt first-funcs overloads models))
+(struct rlib (name defs funcs params terms includes rt first-funcs overloads models include-index include-slots))
 
 ;; make-rlib : elm-library (hash alias -> rlib) runtime (hash name -> value) -> rlib
 ;; parameter values given by name override the library's defaults (the evaluation's parameters)
@@ -154,7 +164,24 @@
 ;; has dozens of overloads, and rebuilding the table per patient was half of a measure's run time).
 ;; defs, params, coded: a library's definitions, parameters and codes/concepts by name (a later
 ;; statement of a name wins, as it did when each was set in order)
-(struct libtables (funcs first-funcs defs static-terms models params coded))
+;; A library's NAMES are resolved to slots once (indexes: a SlotIndex for its definitions, its
+;; parameters and its terms — each a hash name -> slot and the vector of what stands at each slot —
+;; and its includes' aliases): a runtime library, made for every patient, holds a vector for each,
+;; and a compiled reference finds its slot once a library, not once a patient (it was three
+;; look-ups of the name's text for every reference and every patient: a fifth of a measure's run).
+;; overloads: (cons name signature) -> the overload the signature picks, the same for every
+;; evaluation of the library.
+(struct libtables (funcs first-funcs defs static-terms models params coded indexes overloads))
+(struct slot-index (slots things))      ; (hash name -> slot), (vector thing)
+(struct indexes (defs params terms includes))
+;; slot-index-of : (listof (cons name thing)) -> SlotIndex   a later statement of a name takes its slot
+(define (slot-index-of pairs)
+  (define-values (slots things)
+    (for/fold ([slots (hash)] [things '()]) ([p (in-list pairs)])
+      (cond [(hash-ref slots (car p) #f)
+             => (lambda (i) (values slots (let ([n (- (length things) 1 i)]) (append (take things n) (list (cdr p)) (drop things (add1 n))))))]
+            [else (values (hash-set slots (car p) (length things)) (cons (cdr p) things))])))
+  (slot-index slots (list->vector (reverse things))))
 (define library-tables-cache (make-ephemeron-hasheq))
 ;; library-tables : elm-library -> LibTables
 (define (library-tables lib)
@@ -172,12 +199,22 @@
                (for ([v (in-list (elm-library-valuesets lib))])
                  (hash-set! static-terms (elm-valueset-def-name v)
                             (cql-obj "ValueSet" (hash 'id (elm-valueset-def-id v) 'version (or (elm-valueset-def-version v) cql-null)))))
+               (define coded (append (elm-library-codes lib) (elm-library-concepts lib)))
+               (define (coded-name c) (if (elm-code-def? c) (elm-code-def-name c) (elm-concept-def-name c)))
                (libtables funcs (for/hash ([(k v) (in-hash funcs)]) (values k (car v)))
                           (for/hash ([s (in-list statements)] #:when (elm-def? s)) (values (elm-def-name s) s))
                           static-terms (library-models lib)
                           (for/hash ([p (in-list (elm-library-parameters lib))]) (values (elm-parameter-def-name p) p))
-                          (for/fold ([h (hash)]) ([c (in-list (append (elm-library-codes lib) (elm-library-concepts lib)))])
-                            (hash-set h (if (elm-code-def? c) (elm-code-def-name c) (elm-concept-def-name c)) c))))))
+                          (for/fold ([h (hash)]) ([c (in-list coded)]) (hash-set h (coded-name c) c))
+                          (indexes
+                           (slot-index-of (for/list ([s (in-list statements)] #:when (elm-def? s)) (cons (elm-def-name s) s)))
+                           (slot-index-of (for/list ([p (in-list (elm-library-parameters lib))]) (cons (elm-parameter-def-name p) p)))
+                           ;; a code or concept of a name hides the code system or value set of that name
+                           (slot-index-of (append (for/list ([(k v) (in-hash static-terms)]) (cons k v))
+                                                  (for/list ([c (in-list coded)]) (cons (coded-name c) c))))
+                           (for/fold ([h (hash)]) ([i (in-list (elm-library-includes lib))] [k (in-naturals)])
+                             (hash-set h (elm-include-local-id i) k)))
+                          (make-hash)))))
 ;; library-models : elm-library -> (hash url -> Model)   the data models the library's `using`s name,
 ;; by the url a Retrieve's dataType carries (`{url}Type`); a model not installed is left out (its
 ;; retrieve says so when it runs)
@@ -187,64 +224,75 @@
               #:when m)
     (values (model-url m) m)))
 
-(define (make-rlib lib includes rt overrides)
+(define (make-rlib lib includes rt overrides #:included [included #f])
   (define now (if rt (runtime-now rt) (current-moment)))
-  (match-define (libtables funcs first-funcs def-statements static-terms models param-defs coded) (library-tables lib))
+  (match-define (libtables funcs first-funcs _defs _static models _params _coded
+                           (indexes def-index param-index term-index include-index) overloads)
+    (library-tables lib))
   (define run (elm-runner))   ; the evaluator, chosen once for the library
   (define (env) (ienv defs (hash) first-funcs now rl rt))
-  ;; each table's promise is made the first time its name is asked for, and is the same after that:
-  ;; a measure reaches a few of its libraries' definitions, and these are made for every patient
+  ;; each slot's promise is made the first time it is asked for, and is the same after that: a
+  ;; measure reaches a few of its libraries' definitions, and these are made for every patient
   (define defs
-    (lazy-table (lambda (n) (let ([s (hash-ref def-statements n #f)])
-                              (and s (delay-value (lambda () (run (elm-def-expression s) (env)))))))))
+    (lazy-table def-index (lambda (s) (delay-value (lambda () (run (elm-def-expression s) (env)))))))
   (define params
-    (lazy-table (lambda (n) (let ([p (hash-ref param-defs n #f)])
-                              (and p (delay-value (lambda ()
-                                                    (cond [(hash-has-key? overrides n) (hash-ref overrides n)]
-                                                          [(elm-parameter-def-default p) (run (elm-parameter-def-default p) (env))]
-                                                          [else cql-null]))))))))
+    (lazy-table param-index
+                (lambda (p)
+                  (define n (elm-parameter-def-name p))
+                  (delay-value (lambda ()
+                                 (cond [(hash-has-key? overrides n) (hash-ref overrides n)]
+                                       [(elm-parameter-def-default p) (run (elm-parameter-def-default p) (env))]
+                                       [else cql-null]))))))
   (define terms
-    (lazy-table (lambda (n)
-                  (match (hash-ref coded n #f)
-                    [(? elm-code-def? c)
+    (lazy-table term-index
+                (lambda (c)
+                  (match c
+                    [(? elm-code-def?)
                      (delay-value (lambda ()
                                     (define cs (run (elm-code-def-codesystem* c) (env)))
                                     (cql-code (elm-code-def-id c) (obj-field cs 'id) (obj-field cs 'version) (elm-code-def-display c))))]
-                    [(? elm-concept-def? c)
+                    [(? elm-concept-def?)
                      (delay-value (lambda ()
                                     (cql-concept (for/list ([r (in-list (elm-concept-def-codes c))])
                                                    (run (code-ref-node r) (env)))
                                                  (elm-concept-def-display c))))]
-                    [#f (hash-ref static-terms n #f)]))))
-  (define rl (rlib (elm-library-id lib) defs funcs params terms includes rt first-funcs (make-hash) models))
+                    [static static]))))                    ; a code system, a value set: the object itself
+  (define rl (rlib (elm-library-id lib) defs funcs params terms includes rt first-funcs overloads models
+                   include-index (and included (list->vector included))))
   rl)
 
-;; A Table is a hash (name -> promise|value), or a LazyTable: (lazy-table made make), `make` : name ->
-;; promise|#f answering a name's promise, kept in `made` the first time it is asked for.
-(struct lazy-table* (made make))
-(define (lazy-table make) (lazy-table* (make-hash) make))
+;; A Table is a hash (name -> promise|value), or a LazyTable: (lazy-table* index slots make) — the
+;; library's SlotIndex of the names, this runtime library's vector of what was made at each slot, and
+;; `make` : thing -> promise|value, which makes a slot's from what the index holds there.
+(struct lazy-table* (index slots make))
+(define (lazy-table index make) (lazy-table* index (make-vector (vector-length (slot-index-things index)) #f) make))
+;; slot-ref : LazyTable slot -> promise|value   made the first time the slot is asked for
+(define (slot-ref t i)
+  (define slots (lazy-table*-slots t))
+  (or (vector-ref slots i)
+      (let ([p ((lazy-table*-make t) (vector-ref (slot-index-things (lazy-table*-index t)) i))])
+        (vector-set! slots i p)
+        p)))
 ;; table-reader : name (-> string) -> (Table -> promise|value)   a compiled reference's look-up: the
-;; promise found in a table is kept with the table it came from (one pair, replaced whole), so the
-;; same reference read again over the same table (a patient's runtime library: a query reads its
-;; references once a row) is not looked up again by name
+;; name's slot is found in a library's index once and kept with that index (one pair, replaced
+;; whole), so the same reference in the next patient's runtime library reads its slot and no name
 (define (table-reader name message)
   (define last (cons #f #f))
   (lambda (t)
-    (let ([c last])
-      (if (eq? (car c) t)
-          (cdr c)
-          (let ([p (table-ref t name (lambda () (fail (message))))])
-            (set! last (cons t p))
-            p)))))
+    (cond [(hash? t) (hash-ref t name (lambda () (fail (message))))]
+          [else
+           (define index (lazy-table*-index t))
+           (define c last)
+           (define i (if (eq? (car c) index)
+                         (cdr c)
+                         (let ([i (hash-ref (slot-index-slots index) name #f)]) (set! last (cons index i)) i)))
+           (if i (slot-ref t i) (fail (message)))])))
 ;; table-ref : Table name (-> any) -> promise|value
 (define (table-ref t name fail)
   (if (hash? t)
       (hash-ref t name fail)
-      (let ([made (lazy-table*-made t)])
-        (or (hash-ref made name #f)
-            (let ([p ((lazy-table*-make t) name)])
-              (cond [p (hash-set! made name p) p]
-                    [else (fail)]))))))
+      (let ([i (hash-ref (slot-index-slots (lazy-table*-index t)) name #f)])
+        (if i (slot-ref t i) (fail)))))
 ;; elm-code-def-codesystem* : elm-code-def -> ELM   the CodeSystemRef a code reads, one node per code
 ;; definition (made once: an evaluator keeps what it compiled a node to by the node's identity, and a
 ;; library's terms are linked for every patient)
@@ -282,6 +330,23 @@
   (cond [(not alias) here]
         [(not here) (fail (format "no library context for ~a" alias))]
         [else (hash-ref (rlib-includes here) alias (lambda () (fail (format "unknown library ~a" alias))))]))
+;; target-reader : alias|#f -> (Env -> rlib|#f)   target-lib for a compiled reference: the alias's
+;; slot among the library's includes is found once a library (the include index is the library's own)
+(define (target-reader alias)
+  (cond
+    [(not alias) (lambda (env) (ienv-lib env))]
+    [else
+     (define last (cons #f #f))
+     (lambda (env)
+       (define here (ienv-lib env))
+       (define slots (and here (rlib-include-slots here)))
+       (cond
+         [slots
+          (define index (rlib-include-index here))
+          (define c last)
+          (define i (if (eq? (car c) index) (cdr c) (let ([i (hash-ref index alias #f)]) (set! last (cons index i)) i)))
+          (if i (vector-ref slots i) (fail (format "unknown library ~a" alias)))]
+         [else (target-lib env alias)]))]))
 (define (lib-env rl env)
   (ienv (rlib-defs rl) (hash) (rlib-first-funcs rl) (ienv-now env) rl (ienv-rt env)))
 
@@ -564,18 +629,25 @@
     [(elm-expression-ref name #f)
      (define read (table-reader name (lambda () (format "unknown reference ~a" name))))
      (lambda (env) (force-value (read (ienv-defs env))))]
-    [(elm-expression-ref name lib) (lambda (env) (rlib-value (target-lib env lib) name))]
+    [(elm-expression-ref name lib)
+     (define target (target-reader lib))
+     (define read (table-reader name (lambda () (format "unknown definition ~a" name))))
+     (lambda (env)
+       (define rl (target env))
+       (in-library rl (lambda () (force-value (read (rlib-defs rl))))))]
     [(elm-parameter-ref name lib)
+     (define target (target-reader lib))
      (define read (table-reader name (lambda () (format "unknown parameter ~a" name))))
      (lambda (env)
-       (define rl (target-lib env lib))
+       (define rl (target env))
        (if rl
            (force-value (read (rlib-params rl)))
            (fail (format "parameter ~a has no value" name))))]
     [(elm-term-ref kind name lib)
+     (define target (target-reader lib))
      (define read (table-reader name (lambda () (format "unknown ~a ~a" kind name))))
      (lambda (env)
-       (define rl (target-lib env lib))
+       (define rl (target env))
        (if rl
            (force-value (read (rlib-terms rl)))
            (fail (format "~a ~a needs a library" kind name))))]
@@ -603,10 +675,11 @@
     [(elm-function-ref name lib operands sig)
      (define cs (compile-all operands))
      (define site (and (not (experiment-off? "CALL_SITE_CACHE")) (box #f)))
+     (define target (target-reader lib))
      (lambda (env)
        (define args (cs env))
        (if (ienv-lib env)
-           (call-library-function (target-lib env lib) name args sig env eval-elm/compiled site)
+           (call-library-function (target env) name args sig env eval-elm/compiled site)
            (eval-function name args env eval-elm/compiled)))]
     [(elm-is operand type)
      (define c (compile-elm operand))
@@ -695,18 +768,20 @@
                 (fitting-overload cands args types)
                 (fail (format "no overload of ~a fits the arguments" name))))
   (when site
-    (cond [by-name? (set-box! site (vector rl 'any f))]
-          [(andmap model-node? args) (set-box! site (vector rl (map record-class args) f))]))
+    (cond [by-name? (set-box! site (vector (rlib-funcs rl) 'any f))]
+          [(andmap model-node? args) (set-box! site (vector (rlib-funcs rl) (map record-class args) f))]))
   f)
 
-;; A Site is #f or a box of #f | (vector rlib classes def): what the call last chose there (a
-;; monomorphic inline cache). classes is 'any when the choice did not depend on the arguments (one
+;; A Site is #f or a box of #f | (vector funcs classes def): what the call last chose there (a
+;; monomorphic inline cache), for the library whose function table is `funcs` — the table is the
+;; library's own, the same for every patient's runtime library of it, so the choice made for one
+;; patient holds for the next. classes is 'any when the choice did not depend on the arguments (one
 ;; overload, or the translator's signature), else each argument's (model . class): the choice
 ;; depends only on those (fitting-overload). A miss chooses again and replaces it.
 ;; site-overload : Site rlib args -> def|#f
 (define (site-overload site rl args)
   (define v (and site (unbox site)))
-  (and v (eq? (vector-ref v 0) rl)
+  (and v (eq? (vector-ref v 0) (rlib-funcs rl))
        (let ([classes (vector-ref v 1)])
          (or (eq? classes 'any)
              (let loop ([cs classes] [as args])
@@ -854,44 +929,71 @@
 (define (retrieve r want env)
   (define rt (or (ienv-rt env) (fail "a retrieve needs a data source")))
   (define-values (m type) (retrieve-class (elm-retrieve-data-type r) env))
-  (define all (runtime-resources rt m type))
+  (define plan (retrieve-plan r m type))
+  (define all (runtime-resources rt m type (rplan-class plan)))
   (cond
     [(not want) all]
     [else
-     (define w (want))
-     (define property (elm-retrieve-code-property r))
-     (define by-value-set (and (equal? (elm-retrieve-code-comparator r) "~") (cql-obj? w) (obj-field w 'id)
-                               (mapped-value-set-reader (elm-retrieve-template-id r) property)))
-     (if by-value-set
-         ;; the profile maps a ValueSet at the code property (QI-Core's NotDone profiles: the value set
-         ;; the action was not done for): `~` a ValueSet holds when the mapped value set is that one
-         (runtime-retrieve rt (list m type '~) property w
-                           (lambda () (filter (lambda (n) (member (obj-field w 'id) (by-value-set n))) all)))
-         (runtime-retrieve rt (cons m type) property w (lambda () (code-filtered rt m type property w env))))]))
+     (define w (want))                                     ; evaluated whatever the data: its error is raised
+     (cond
+       [(null? all) '()]                                   ; no record of the class: nothing to filter
+       [(not (rplan-codes plan)) (fail (format "a retrieve of ~a with codes names no code property" type))]
+       [else
+        (define by-value-set (and (equal? (elm-retrieve-code-comparator r) "~") (cql-obj? w) (obj-field w 'id)
+                                  (rplan-value-sets plan)))
+        (if by-value-set
+            ;; the profile maps a ValueSet at the code property (QI-Core's NotDone profiles: the value set
+            ;; the action was not done for): `~` a ValueSet holds when the mapped value set is that one
+            (runtime-retrieve rt (rplan-mapped-key plan) w
+                              (lambda () (filter (lambda (n) (member (obj-field w 'id) (by-value-set n))) all)))
+            (runtime-retrieve rt (rplan-codes-key plan) w (lambda () (code-filtered rt plan w env all))))])]))
 
-;; code-filtered : Runtime model type property codes-value records env -> records
+;; A RetrievePlan is what a retrieve node asks of a model's class, worked out once per node (and
+;; again only if the node meets another model or class): the Keys of its answers in a runtime's
+;; caches, how a record's codes at its code property are read (#f: it names no code property), and
+;; how the value sets a profile maps there are read (#f: none).
+(struct rplan (m type class codes-key mapped-key groups-key codes value-sets))
+(define retrieve-plans (make-weak-hasheq))    ; elm-retrieve -> RetrievePlan
+(define (retrieve-plan r m type)
+  (define p (hash-ref retrieve-plans r #f))
+  (cond [(and p (eq? (rplan-m p) m) (eq? (rplan-type p) type)) p]
+        [else
+         (define property (elm-retrieve-code-property r))
+         (define ck (class-key m type))
+         (define p (rplan m type ck
+                          (and property (property-key ck 'codes property))
+                          (and property (property-key ck 'mapped property))
+                          (and property (property-key ck 'groups property))
+                          (and property (code-reader m type property))
+                          (and property (mapped-value-set-reader (elm-retrieve-template-id r) property))))
+         (hash-set! retrieve-plans r p)
+         p]))
+
+;; code-filtered : Runtime RetrievePlan codes-value env records -> records
 ;; the records whose codes at the property match: whether one does depends only on the (system, code)
 ;; pairs it holds, so the class's records are grouped by those pairs once a runtime (`code-groups`)
 ;; and each retrieve asks each group once, the matching groups' records back in their own order. A
 ;; patient's 48,554 Observations fall in a few hundred groups.
-(define (code-filtered rt m type property w env)
-  (define-values (codes matches?) (code-filter-parts m type property w env))
+(define (code-filtered rt plan w env all)
+  (define codes (rplan-codes plan))
+  (define matches? (code-matcher w env))
   (cond
-    [(not (current-code-index?)) (filter (lambda (n) (matches? (codes n))) (runtime-resources rt m type))]
+    [(not (current-code-index?)) (filter (lambda (n) (matches? (codes n))) all)]
     [else
-     (define hits (for/list ([g (in-list (code-groups rt m type property codes))] #:when (matches? (car g))) (cdr g)))
+     (define hits (for/list ([g (in-list (code-groups rt plan all))] #:when (matches? (car g))) (cdr g)))
      (cond [(null? hits) '()]
            [(null? (cdr hits)) (map cdr (car hits))]
            [else (map cdr (sort (apply append hits) < #:key car))])]))
-;; code-groups : Runtime model type property (node -> codes) -> (listof (cons codes (listof (cons position node))))
+;; code-groups : Runtime RetrievePlan records -> (listof (cons codes (listof (cons position node))))
 ;; the class's records by the (system, code) pairs at the property, each group with one record's
 ;; codes and its records in order
-(define (code-groups rt m type property codes)
-  (hash-ref! (runtime-retrieves rt) (vector 'code-groups m type property)
+(define (code-groups rt plan all)
+  (define codes (rplan-codes plan))
+  (hash-ref! (runtime-retrieves rt) (rplan-groups-key plan)
              (lambda ()
                (define groups (make-hash))      ; pairs -> (mcons codes reversed-records)
                (define order '())
-               (for ([n (in-list (runtime-resources rt m type))] [i (in-naturals)])
+               (for ([n (in-list all)] [i (in-naturals)])
                  (define cs (codes n))
                  (define key (code-key cs))
                  (define g (hash-ref groups key #f))
@@ -982,22 +1084,21 @@
                (define url (let ([x (regexp-match #rx"^{([^}]*)}" n)]) (and x (cadr x))))
                (and url (hash-ref! model-urls url (lambda () (and (find-model-by-url url) #t)))))))
 
-;; code-filter-parts : model type code-property codes-value Env -> (values (node -> codes) (codes -> boolean))
-;; how a record's codes at the property are read, and whether codes match the codes value: a value set
-;; by membership, a list of codes by `~`. The codes are read along the property's CodePath
-;; (code-path.rkt: resolved once against the model) when the model fixes its shape, else by the
-;; generic navigation.
-(define (code-filter-parts m type property w env)
+;; code-reader : model type code-property -> (node -> codes)   how a record's codes at the property
+;; are read: along the property's CodePath (code-path.rkt: resolved once against the model) when the
+;; model fixes its shape, else by the generic navigation
+(define (code-reader m type property)
   (define steps (string-split property "."))
   (define path (resolve-code-path m (string-append (model-name m) "." type) property))
-  (define (codes n)
+  (lambda (n)
     (define c (and path (code-path-codes path (model-node-data n))))
-    (if (list? c) c (node-codes (navigate-path n steps))))
-  (define matches?
-    (cond [(cql-obj? w) (lambda (have) (ormap (lambda (c) (in-vocabulary? c w env)) have))]
-          [(list? w) (lambda (have) (for*/or ([c (in-list have)] [x (in-list w)]) (code-match? c x)))]
-          [else (lambda (_have) #f)]))
-  (values codes matches?))
+    (if (list? c) c (node-codes (navigate-path n steps)))))
+;; code-matcher : codes-value Env -> (codes -> boolean)   whether codes match the codes value: a value
+;; set by membership, a list of codes by `~`
+(define (code-matcher w env)
+  (cond [(cql-obj? w) (lambda (have) (ormap (lambda (c) (in-vocabulary? c w env)) have))]
+        [(list? w) (lambda (have) (for*/or ([c (in-list have)] [x (in-list w)]) (code-match? c x)))]
+        [else (lambda (_have) #f)]))
 (define (code-match? c w)
   (for/or ([x (in-list (node-codes w))])
     (and (equal? (cql-code-code c) (cql-code-code x))
@@ -1697,7 +1798,7 @@
   (provide (struct-out ienv) (struct-out op) OPS ir-runner-maker
            eval-literal build-instance as-value eval-is convert-to retrieve in-valueset-apply
            precision-apply call-library-function eval-function property-accessor eval-property
-           current-sort-row table-reader force-value target-lib rlib-value rlib-params rlib-terms
+           current-sort-row table-reader target-reader in-library force-value target-lib rlib-value rlib-params rlib-terms
            rlib-defs obj-field and-values or-values implies-values unbound dedup-rows lazy-logic
            simple-name experiment-off?))
 

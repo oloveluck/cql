@@ -222,3 +222,68 @@ Result (least CPU of seven rounds, two alternations; "before" = the committed co
 | Controlling High Blood Pressure | 460–462 | 421–429 | 310–329 |
 
 Kept. Held by tests/native-test.rkt (CLAUDE.md, "FHIRHelpers native in the engine").
+
+## Names and keys resolved once, not hashed for every patient (2026-12-11; the fhir repository's docs/ir-optimization-plan.md, M3)
+
+The plan's CQL milestone named four ideas (nullness and typed operators, function inlining, a
+retrieve's date filter answered from an index). Measured first, the population route's time was
+none of them.
+
+**The profile** (`ControllingHighBloodPressureFHIR`, 60 MADiE cases, the default evaluator; a
+sampling profile, then counters in an instrumented copy of the engine, then the unit costs timed):
+a patient has 4.3 records and runs 25.6 retrieves, 22.8 of them filtered by code; 54 references to
+definitions, parameters and terms; 45 function calls (20 of them a body run); 10 runtime libraries
+are made. And nearly every one of those looked something up by hashing TEXT, again for every
+patient, because the tables are the patient's own:
+- a reference found its definition by name in the patient's runtime library: the statement by
+  name, the promise by name, the promise stored by name (three look-ups of ~100 ns);
+- a retrieve asked the runtime's caches with keys built for the call — `(cons model type)`,
+  `(cons (cons model type) property)`, `(vector 'code-groups model type property)`, `(list model
+  type property)` for the code path — 200 to 280 ns each to hash (timed: 211, 199, 282 ns; a
+  value-set url 105), four or five a retrieve, and split its property's text at the dots each time
+  (a regular expression: ~1 µs);
+- a call chose its overload again (the call site's cache was keyed by the PATIENT's runtime
+  library), a qualified reference found its library by alias, and each include of each library
+  was looked up by `(cons name version)`.
+With four records a patient, most retrieves find no record of their class and did all of it anyway.
+
+**Built** (the plan's "a slot per name, resolved when the closure is built", applied to a
+library's own names; exact — the same values, errors and order of evaluation):
+- *Slots* (interp.rkt `slot-index`, `lazy-table`, `table-reader`, `target-reader`): a library's
+  definitions, parameters, terms and include aliases are numbered once (library-tables); a
+  runtime library holds a vector for each; a compiled reference keeps its slot with the library's
+  index (the same object for every patient).
+- *A call site's choice is the library's* (`site-overload` keyed by the library's function table,
+  the `(name . signature)` table shared by its runtime libraries).
+- *A retrieve's plan* (`retrieve-plan`, per node): its class, how its code property is read
+  (`code-reader`), the mapped value sets' reader, and the KEYS of its answers in a runtime's caches —
+  one opaque object each (`class-key`, `property-key`), hashed by identity. A retrieve of a class
+  the patient has no record of answers nothing once its codes are evaluated.
+- *A library is linked by an object standing for its name and version* (run.rkt `linked-name`).
+- The IR route's back end reads the same slots (ir/closure.rkt).
+
+| measure, µs a patient (the least CPU round of 7; two alternations with the committed code shadowing the package) | before (99c8afe) | slots and call sites | all |
+|---|---|---|---|
+| Controlling High Blood Pressure | 305–322 | 283–312 | 215–218 |
+| Breast Cancer Screening | 216–243 | 196–199 | 148–155 |
+
+The IR route against the default after it (least CPU of 7 rounds, two alternations): blood
+pressure 1,378–1,426 against 1,346–1,359 ms for 6,000 patients (2 to 5% slower; it was 3 to 8%),
+breast 894–908 against 880–911 (level).
+
+**The plan's own four, by what was counted:**
+- *Function inlining* (H): 20 bodies a patient at about 0.4 µs of binding each, 4% of a patient.
+  Under its 10%: not built.
+- *Typed operators, nullness* (A, B): operators are not in the profile's first thirty lines
+  beyond one closure at 4.6%; no workload here spends its time in them. Not built.
+- *A date filter from an index* (I): shows only on a patient with thousands of records under a
+  measure that filters by its period; the MADiE cases hold four records and the whole-patient
+  rules (tests/cds-bench) filter by no period. No workload to measure it on: not built, not
+  refuted.
+What is left a patient, counted: ~700 look-ups by identity (25 ns each), 74 operand look-ups by
+name and 20 operand tables built (the IR route has frames for these), 21 value-set memberships at
+about 0.4 µs (a url and a `(system . code)` pair hashed), 10 runtime libraries made.
+
+Held: the evaluators' differential (3,590 suite results, 565 ELM-corpus, 2,051 eCQM: 0 differ),
+the IR route's six arms (0 differ), kept translations 0 of 2,051, natives on and off 0 differ, code
+paths 19,472 compared, every measure floor (eCQM 71/76, QI-Core 188/190, QDM 31/31 and 16/26).

@@ -165,16 +165,27 @@
   (define answers (make-hasheq))                   ; elm-include -> elm-library
   (define (answer i) (hash-ref! answers i (lambda () (included i))))
   (define vocabularies (make-hash))                ; shared by every runtime over `valuesets`
+  ;; a library is linked once a runtime, whichever include reaches it: it is known by its name and
+  ;; version, which stand as one object found from the library by identity (the text was hashed for
+  ;; every include of every library of every patient)
+  (define names (make-hash))                       ; (cons id version) -> the object standing for it
+  (define name-of (make-hasheq))                   ; elm-library -> that object
+  (define (linked-name elm)
+    (or (hash-ref name-of elm #f)
+        (let ([n (hash-ref! names (cons (elm-library-id elm) (elm-library-version elm)) (lambda () (box #f)))])
+          (hash-set! name-of elm n)
+          n)))
   (lambda (data)
     (define rt (runtime data valuesets offset #:vocabularies vocabularies))
-    (define memo (make-hash))
+    (define memo (make-hasheq))
     (define (build elm)
-      (hash-ref! memo (cons (elm-library-id elm) (elm-library-version elm))
+      (hash-ref! memo (linked-name elm)
                  (lambda ()
+                   (define included (for/list ([i (in-list (elm-library-includes elm))]) (build (answer i))))
                    (make-rlib elm
-                              (for/hash ([i (in-list (elm-library-includes elm))])
-                                (values (elm-include-local-id i) (build (answer i))))
-                              rt all-params))))
+                              (for/hash ([i (in-list (elm-library-includes elm))] [rl (in-list included)])
+                                (values (elm-include-local-id i) rl))
+                              rt all-params #:included included))))
     (build main)))
 
 ;; include-closure : resolver -> (cql-library -> (listof cql-library|#f))   what a library's
