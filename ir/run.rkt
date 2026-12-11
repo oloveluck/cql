@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;;; ir/run.rkt — CQL through the Core IR: the route interp.rkt takes when `current-elm-evaluator` is
-;;; 'ir (CQL_ELM_EVALUATOR=ir; the default stays 'compiled).
+;;; 'ir, the default (CQL_ELM_EVALUATOR=compiled|tree names another).
 ;;;
 ;;; A Runner is (ELM Ctx -> Value), what interp.rkt's runtime libraries run a definition, a parameter's
 ;;; default, a term or a function body by. The IR's runner, for a node: its lowering (ir/lower), the
@@ -74,7 +74,6 @@
   (if (and (eq? (vector-ref v 0) b) (equal? (vector-ref v 1) p))
       (vector-ref v 2)
       (let ([r (runner-for b p)]) (set! last-runner (vector b p r)) r)))
-(set-box! ir-runner-maker elm-runner/ir)
 
 ;; the back ends, for fhir/ir/backend (and its harness): a program of no params over an environment
 (define ((supports? name) p)

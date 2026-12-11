@@ -287,3 +287,13 @@ about 0.4 µs (a url and a `(system . code)` pair hashed), 10 runtime libraries 
 Held: the evaluators' differential (3,590 suite results, 565 ELM-corpus, 2,051 eCQM: 0 differ),
 the IR route's six arms (0 differ), kept translations 0 of 2,051, natives on and off 0 differ, code
 paths 19,472 compared, every measure floor (eCQM 71/76, QI-Core 188/190, QDM 31/31 and 16/26).
+
+## The IR route as the default (2026-12-11)
+
+The owner's decision, after "Names and keys resolved once" brought the route to within a few percent
+of the closure compiler on populations. Measured before the switch, the arms alternated on one
+machine: loading 268 -> 308 ms a process; `raco cql --tck` 645 -> 781 ms (every expression lowered,
+passed, verified and run once: the worst case for a route that compiles more); a measure over one
+patient from the command line 918 and 932 ms; Controlling High Blood Pressure 225-231 -> 232-244 µs
+a patient, Breast Cancer Screening 152-160 and 155-161. A whole patient (54,427 records) 1,007 ->
+289 ms, measured when the passes were built. Kept: `CQL_ELM_EVALUATOR=compiled|tree`.

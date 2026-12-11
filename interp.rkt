@@ -10,7 +10,9 @@
 ;;; compare to the expected value). It runs ELM two ways with one semantics: `eval-elm`, the tree
 ;;; walker and the reference, and `compile-elm`, a closure compiler that turns each node into a Racket
 ;;; closure once, so a library evaluated for many patients does no dispatch on its nodes
-;;; (`current-elm-evaluator` chooses; tests/evaluator-test.rkt holds them to identical results).
+;;; (tests/evaluator-test.rkt holds them to identical results). A third route, the default, lowers a
+;;; node to the family's Core IR and compiles that (ir/run.rkt, loaded the first time it is asked
+;;; for); `current-elm-evaluator` chooses among the three.
 ;;;
 ;;; The algebra the operators rest on lives in interp/, one module per concern, each pure and tested
 ;;; on its own: base.rkt (the error, the numeric tower, three-valued negation, interval bounds),
@@ -21,7 +23,7 @@
 ;;; module keeps the environment and runtime libraries, the evaluator, the operator CATALOGUE
 ;;; (`def-op!` entries), the query engine, strings, aggregates, navigation and conversions.
 
-(require racket/match
+(require racket/match racket/lazy-require
          racket/contract
          (only-in racket/list take drop last append-map argmax)
          (only-in racket/string string-split)
@@ -497,25 +499,22 @@
 ;; Queries, function bodies and the operators' own algebra are shared with the tree walker (the query
 ;; engine and the library-function calls take the evaluator as an argument).
 
-;; current-elm-evaluator : 'compiled | 'tree | 'ir   which evaluator libraries and run-elm use (the
-;; environment variable CQL_ELM_EVALUATOR=tree selects the tree walker for a whole process, =ir the
-;; route through the Core IR: cql/ir/run, its back end and passes named by CQL_IR_BACKEND and
-;; CQL_IR_PASSES there)
+;; current-elm-evaluator : 'ir | 'compiled | 'tree   which evaluator libraries and run-elm use. The
+;; default is 'ir: the route through the Core IR (ir/run.rkt: the node lowered, passed, verified and
+;; compiled by the back end CQL_IR_BACKEND names, with the passes CQL_IR_PASSES names). The
+;; environment variable CQL_ELM_EVALUATOR names another for a whole process: `compiled` the closure
+;; compiler of this module, `tree` the tree walker, the reference.
 (define current-elm-evaluator
-  (make-parameter (case (getenv "CQL_ELM_EVALUATOR") [("tree") 'tree] [("ir") 'ir] [else 'compiled])))
+  (make-parameter (case (getenv "CQL_ELM_EVALUATOR") [("tree") 'tree] [("compiled") 'compiled] [else 'ir])))
 
-;; ir-runner-maker : (box (-> (ELM Env -> CqlValue)) | #f)   cql/ir/run puts here, when it loads, the
-;; procedure that answers the IR route's runner in force (this module cannot require it: the IR's
-;; modules read this one's internals)
-(define ir-runner-maker (box #f))
-;; ir-runner : -> (ELM Env -> CqlValue)   the IR route's runner, cql/ir/run loaded the first time
-(define (ir-runner)
-  (unless (unbox ir-runner-maker) (dynamic-require 'cql/ir/run #f))
-  ((unbox ir-runner-maker)))
+;; elm-runner/ir : -> (ELM Env -> CqlValue)   the IR route's runner in force; ir/run.rkt is loaded the
+;; first time one is asked for (this module cannot require it: the IR's modules read this one's
+;; internals), and a standalone build carries it (lazy-require names it as a runtime path)
+(lazy-require ["ir/run.rkt" (elm-runner/ir)])
 
 ;; elm-runner : -> (ELM Env -> CqlValue)   the evaluator current-elm-evaluator names
 (define (elm-runner)
-  (case (current-elm-evaluator) [(tree) eval-elm] [(ir) (ir-runner)] [else eval-elm/compiled]))
+  (case (current-elm-evaluator) [(tree) eval-elm] [(compiled) eval-elm/compiled] [else (elm-runner/ir)]))
 
 ;; run-elm : ELM Env -> CqlValue   one node by the current evaluator
 (define (run-elm node env) ((elm-runner) node env))
@@ -1795,7 +1794,7 @@
   (provide declined property-accessor instance-maker as-value record-class fail callee-native))
 
 (module+ ir
-  (provide (struct-out ienv) (struct-out op) OPS ir-runner-maker
+  (provide (struct-out ienv) (struct-out op) OPS
            eval-literal build-instance as-value eval-is convert-to retrieve in-valueset-apply
            precision-apply call-library-function eval-function property-accessor eval-property
            current-sort-row table-reader target-reader in-library force-value target-lib rlib-value rlib-params rlib-terms

@@ -46,8 +46,8 @@ operators, `if`/`case`. Layers:
 - **Two evaluators, one semantics** (interp.rkt): `eval-elm` is the tree walker and the reference;
   `compile-elm` is a closure compiler, the same structural recursion with each clause returning a
   `(Env -> CqlValue)` closure, cached per node in an ephemeron table. Libraries (`make-rlib`,
-  `run-library`) and `run-elm` use the evaluator `current-elm-evaluator` names — `'compiled` by
-  default, `CQL_ELM_EVALUATOR=tree` for a process. Two rules keep them identical: compiling never
+  `run-library`) and `run-elm` use the evaluator `current-elm-evaluator` names — since 2026-12-11 the
+  route through the Core IR by default (the last section), `CQL_ELM_EVALUATOR=compiled|tree` for a process. Two rules keep them identical: compiling never
   raises (an unknown operator or a bad literal raises when its closure RUNS, so an untaken branch
   raises nothing), and only literals and quantities are computed ahead (nothing that reads the clock,
   the evaluation offset, data or parameters). The query engine, library-function calls and the
@@ -1228,7 +1228,7 @@ operators, `if`/`case`. Layers:
 
 - **CQL through the Core IR** (2026-12-11; the fhir repository's `docs/core-ir.md`, phase 6;
   EXPERIMENTS.md, "The Core IR … the profile first" and "… as built and measured"). Opt-in:
-  `CQL_ELM_EVALUATOR=ir` (`current-elm-evaluator` 'ir; the default stays 'compiled), with
+  `CQL_ELM_EVALUATOR=ir` (`current-elm-evaluator` 'ir; the default since later the same day: the last section), with
   `CQL_IR_BACKEND=tree|closure` (default closure) and `CQL_IR_PASSES=all|none|decorrelate,sort-keys`
   (default all). The parameters `current-ir-backend` and `current-ir-passes` are cql/ir/run's.
   - **Measured first.** On the population route (the four QI-Core measures' MADiE cases) nothing an IR
@@ -1257,8 +1257,8 @@ operators, `if`/`case`. Layers:
     them, a call site keeping the overload it chose, the truth inlined). `ir/run.rkt`: a node lowered,
     verified with the dialect and the back end, passed (each pass's output verified) and compiled once
     per node and (back end, passes), kept by the node's identity. interp.rkt: the `ir` evaluator (its
-    runner filled in `ir-runner-maker` by cql/ir/run, which `elm-runner` loads by `dynamic-require` the
-    first time: a standalone build that wants the route must name `cql/ir/run` in `++lib`), a
+    runner `elm-runner/ir` of ir/run.rkt, which interp.rkt names by `lazy-require` — loaded the first time,
+    and carried by a standalone build), a
     `(module+ ir …)` of its internals, uncontracted, for the back ends, and two node caches so that a
     node interp.rkt makes for terminology is the same object at every patient (`elm-code-def-codesystem*`
     per code definition, `code-ref-node` per concept reference): the back ends' compile caches are by
@@ -1372,3 +1372,23 @@ operators, `if`/`case`. Layers:
     the owner's to decide.
   - Not built, by count: function inlining (4% of a patient), typed operators; a retrieve's date
     filter from an index has no workload here to be measured on.
+
+- **The IR route is the default evaluator** (2026-12-11; the owner, of the two decisions the
+  optimization plan left: "Yes do these next"). `current-elm-evaluator` is `'ir` unless
+  `CQL_ELM_EVALUATOR` names `compiled` (interp.rkt's closure compiler) or `tree` (the walker, the
+  reference). interp.rkt names ir/run.rkt's `elm-runner/ir` by `lazy-require` (the box
+  `ir-runner-maker` and the `dynamic-require` are gone): the module is loaded at the first
+  evaluation, and a standalone build carries it without a `++lib`.
+  - **What it costs and buys, measured before the switch** (one machine, the arms alternated): a
+    process loads 40 ms more (268 -> 308 ms for cql/interp with ir/run); `raco cql --tck`, 3,600
+    expressions each run once, 645 -> 781 ms (lowering, passes and verifying: about 28 µs an
+    expression); one measure over one patient from the command line level (918 and 932 ms). On
+    populations of small patients Controlling High Blood Pressure 225-231 -> 232-244 µs a patient
+    (3 to 6% slower), Breast Cancer Screening level (152-160 and 155-161). On a whole patient of
+    54,427 records the route with its passes was 3.5 times faster when it was built (1,007 -> 289
+    ms): that is what the switch is for.
+  - **Held with the new default**: `raco test -p cql` 1,526; the TCK 1820/1823 under the default,
+    `compiled` and `tree`; the measure, population, native and kept-translation tests also under
+    `CQL_ELM_EVALUATOR=compiled`; fhir-server 121,561 (the measure server 60/65), fhir-mcp 1,545,
+    fhir-api 488, fhir-examples 5,209. tests/ir-evaluator-test.rkt still holds the three
+    evaluators to the same results on six arms.
