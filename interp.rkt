@@ -23,7 +23,7 @@
 ;;; module keeps the environment and runtime libraries, the evaluator, the operator CATALOGUE
 ;;; (`def-op!` entries), the query engine, strings, aggregates, navigation and conversions.
 
-(require racket/match racket/lazy-require
+(require racket/match racket/runtime-path (for-syntax racket/base)
          racket/contract
          (only-in racket/list take drop last append-map argmax)
          (only-in racket/string string-split)
@@ -509,8 +509,14 @@
 
 ;; elm-runner/ir : -> (ELM Env -> CqlValue)   the IR route's runner in force; ir/run.rkt is loaded the
 ;; first time one is asked for (this module cannot require it: the IR's modules read this one's
-;; internals), and a standalone build carries it (lazy-require names it as a runtime path)
-(lazy-require ["ir/run.rkt" (elm-runner/ir)])
+;; internals) and its procedure kept (a `lazy-require`d procedure costs 140 ns a call, and a runner
+;; is asked for with every runtime library made); named as a runtime module path, so a standalone
+;; build carries it
+(define-runtime-module-path-index ir-run-module "ir/run.rkt")
+(define ir-runner-maker #f)
+(define (elm-runner/ir)
+  (unless ir-runner-maker (set! ir-runner-maker (dynamic-require ir-run-module 'elm-runner/ir)))
+  (ir-runner-maker))
 
 ;; elm-runner : -> (ELM Env -> CqlValue)   the evaluator current-elm-evaluator names
 (define (elm-runner)

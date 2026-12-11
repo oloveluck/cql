@@ -1257,7 +1257,7 @@ operators, `if`/`case`. Layers:
     them, a call site keeping the overload it chose, the truth inlined). `ir/run.rkt`: a node lowered,
     verified with the dialect and the back end, passed (each pass's output verified) and compiled once
     per node and (back end, passes), kept by the node's identity. interp.rkt: the `ir` evaluator (its
-    runner `elm-runner/ir` of ir/run.rkt, which interp.rkt names by `lazy-require` — loaded the first time,
+    runner `elm-runner/ir` of ir/run.rkt, which interp.rkt names by a runtime module path — loaded the first time,
     and carried by a standalone build), a
     `(module+ ir …)` of its internals, uncontracted, for the back ends, and two node caches so that a
     node interp.rkt makes for terminology is the same object at every patient (`elm-code-def-codesystem*`
@@ -1376,9 +1376,11 @@ operators, `if`/`case`. Layers:
 - **The IR route is the default evaluator** (2026-12-11; the owner, of the two decisions the
   optimization plan left: "Yes do these next"). `current-elm-evaluator` is `'ir` unless
   `CQL_ELM_EVALUATOR` names `compiled` (interp.rkt's closure compiler) or `tree` (the walker, the
-  reference). interp.rkt names ir/run.rkt's `elm-runner/ir` by `lazy-require` (the box
-  `ir-runner-maker` and the `dynamic-require` are gone): the module is loaded at the first
-  evaluation, and a standalone build carries it without a `++lib`.
+  reference). interp.rkt names ir/run.rkt by a runtime module path
+  (`define-runtime-module-path-index`) and keeps its `elm-runner/ir` in a variable at the first
+  evaluation: a standalone build carries the module without a `++lib`. (For some hours it was a
+  `lazy-require`; a procedure reached that way costs about 140 ns at EVERY call, and a runner is
+  asked for per definition.)
   - **What it costs and buys, measured before the switch** (one machine, the arms alternated): a
     process loads 40 ms more (268 -> 308 ms for cql/interp with ir/run); `raco cql --tck`, 3,600
     expressions each run once, 645 -> 781 ms (lowering, passes and verifying: about 28 µs an
