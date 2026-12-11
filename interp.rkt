@@ -47,7 +47,7 @@
           [eval-elm/compiled (-> elm-expr? ienv? cql-value?)] ; the same, through the node's compiled closure
           [run-elm     (-> elm-expr? ienv? cql-value?)]  ; the same, by the evaluator current-elm-evaluator names
           [compile-elm (-> elm-expr? procedure?)]        ; ELM node -> (Env -> CqlValue), compiled once per node
-          [current-elm-evaluator (parameter/c (or/c 'compiled 'tree))]
+          [current-elm-evaluator (parameter/c (or/c 'compiled 'tree 'ir))]
           [current-code-index? (parameter/c boolean?)]   ; code-filtered retrieves answered from records grouped by code
           ;; generic-codes : a resource and a code property -> its codes by the generic navigation (the
           ;; reference a retrieve's CodePath is held to, tests/code-path-test.rkt)
@@ -208,7 +208,7 @@
                     [(? elm-concept-def? c)
                      (delay-value (lambda ()
                                     (cql-concept (for/list ([r (in-list (elm-concept-def-codes c))])
-                                                   (run (elm-term-ref "CodeRef" (elm-term-ref-name r) (elm-term-ref-library r)) (env)))
+                                                   (run (code-ref-node r) (env)))
                                                  (elm-concept-def-display c))))]
                     [#f (hash-ref static-terms n #f)]))))
   (define rl (rlib (elm-library-id lib) defs funcs params terms includes rt first-funcs (make-hash) models))
@@ -240,9 +240,17 @@
             (let ([p ((lazy-table*-make t) name)])
               (cond [p (hash-set! made name p) p]
                     [else (fail)]))))))
+;; elm-code-def-codesystem* : elm-code-def -> ELM   the CodeSystemRef a code reads, one node per code
+;; definition (made once: an evaluator keeps what it compiled a node to by the node's identity, and a
+;; library's terms are linked for every patient)
+(define term-ref-nodes (make-ephemeron-hasheq))
 (define (elm-code-def-codesystem* c)
-  (define r (elm-code-def-codesystem c))
-  (elm-term-ref "CodeSystemRef" (elm-term-ref-name r) (elm-term-ref-library r)))
+  (hash-ref! term-ref-nodes c
+             (lambda () (define r (elm-code-def-codesystem c))
+                        (elm-term-ref "CodeSystemRef" (elm-term-ref-name r) (elm-term-ref-library r)))))
+;; code-ref-node : elm-term-ref -> ELM   the CodeRef a concept's code reads, one node per reference
+(define (code-ref-node r)
+  (hash-ref! term-ref-nodes r (lambda () (elm-term-ref "CodeRef" (elm-term-ref-name r) (elm-term-ref-library r)))))
 (define (obj-field o k) (let ([v (hash-ref (cql-obj-fields o) k cql-null)]) (if (cql-null? v) #f v)))
 
 ;; in-library : rlib (-> value) -> value   evaluate at the library's runtime's timezone offset (the
@@ -419,13 +427,25 @@
 ;; Queries, function bodies and the operators' own algebra are shared with the tree walker (the query
 ;; engine and the library-function calls take the evaluator as an argument).
 
-;; current-elm-evaluator : 'compiled | 'tree   which evaluator libraries and run-elm use (the
-;; environment variable CQL_ELM_EVALUATOR=tree selects the tree walker for a whole process)
+;; current-elm-evaluator : 'compiled | 'tree | 'ir   which evaluator libraries and run-elm use (the
+;; environment variable CQL_ELM_EVALUATOR=tree selects the tree walker for a whole process, =ir the
+;; route through the Core IR: cql/ir/run, its back end and passes named by CQL_IR_BACKEND and
+;; CQL_IR_PASSES there)
 (define current-elm-evaluator
-  (make-parameter (if (equal? (getenv "CQL_ELM_EVALUATOR") "tree") 'tree 'compiled)))
+  (make-parameter (case (getenv "CQL_ELM_EVALUATOR") [("tree") 'tree] [("ir") 'ir] [else 'compiled])))
+
+;; ir-runner-maker : (box (-> (ELM Env -> CqlValue)) | #f)   cql/ir/run puts here, when it loads, the
+;; procedure that answers the IR route's runner in force (this module cannot require it: the IR's
+;; modules read this one's internals)
+(define ir-runner-maker (box #f))
+;; ir-runner : -> (ELM Env -> CqlValue)   the IR route's runner, cql/ir/run loaded the first time
+(define (ir-runner)
+  (unless (unbox ir-runner-maker) (dynamic-require 'cql/ir/run #f))
+  ((unbox ir-runner-maker)))
 
 ;; elm-runner : -> (ELM Env -> CqlValue)   the evaluator current-elm-evaluator names
-(define (elm-runner) (if (eq? (current-elm-evaluator) 'tree) eval-elm eval-elm/compiled))
+(define (elm-runner)
+  (case (current-elm-evaluator) [(tree) eval-elm] [(ir) (ir-runner)] [else eval-elm/compiled]))
 
 ;; run-elm : ELM Env -> CqlValue   one node by the current evaluator
 (define (run-elm node env) ((elm-runner) node env))
@@ -1553,6 +1573,18 @@
         [(string? x) (let ([m (regexp-match #px"^([0-9.]+)\\s*'([^']*)'$" x)])
                        (if m (make-quantity (or (parse-decimal (cadr m)) (integer->decimal 0)) (caddr m)) cql-null))]
         [else cql-null]))
+;; ---- what the Core IR route reads (cql/ir/*) -------------------------------------------------
+;; The IR's lowering and back ends (cql/ir) are a third evaluator over THIS module's algebra and
+;; runtime: they call the same procedures the two evaluators here call, so each operation means one
+;; thing. Provided without contracts, as the engine's own modules call one another.
+(module+ ir
+  (provide (struct-out ienv) (struct-out op) OPS ir-runner-maker
+           eval-literal build-instance as-value eval-is convert-to retrieve in-valueset-apply
+           precision-apply call-library-function eval-function property-accessor eval-property
+           current-sort-row table-reader force-value target-lib rlib-value rlib-params rlib-terms
+           rlib-defs obj-field and-values or-values implies-values unbound dedup-rows lazy-logic
+           simple-name experiment-off?))
+
 (module+ test
   (require rackunit
            (only-in "parser/parse.rkt" parse-cql-expr)

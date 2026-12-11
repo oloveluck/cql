@@ -1225,3 +1225,70 @@ operators, `if`/`case`. Layers:
   - Left: the trial-use forms above are not implemented (parse, ELM and evaluation each); `%name`
     likewise; `timezone` stays a keyword (a name in 2.0 where an identifier is required — `define
     timezone: 1` — is refused here, counted in `timezone-1.3`).
+
+- **CQL through the Core IR** (2026-12-11; the fhir repository's `docs/core-ir.md`, phase 6;
+  EXPERIMENTS.md, "The Core IR … the profile first" and "… as built and measured"). Opt-in:
+  `CQL_ELM_EVALUATOR=ir` (`current-elm-evaluator` 'ir; the default stays 'compiled), with
+  `CQL_IR_BACKEND=tree|closure` (default closure) and `CQL_IR_PASSES=all|none|decorrelate,sort-keys`
+  (default all). The parameters `current-ir-backend` and `current-ir-passes` are cql/ir/run's.
+  - **Measured first.** On the population route (the four QI-Core measures' MADiE cases) nothing an IR
+    pass does on query shapes can show: none of the four holds a `with`/`without`, and their sorts are
+    over one to three items. On a whole patient (the MIMIC demo is not on the machine: synthetic
+    patients in its shape) two query shapes were most of the time: a sort's key evaluated at every
+    comparison, and a `with`'s whole condition (and its source) for every pair of an outer row and an
+    inner item. The census of the corpora's 172 libraries and 408 `with`/`without`: no correlated
+    equality a hash semijoin could key on (0), and 385 with a part of the condition that reads one
+    side only.
+  - **What was built.** `fhir/fhir/ir/library.rkt` (the foundation: `lib-def`, `lib-function`,
+    `lib-param` and `verify-library`, the fields of ir/ast's `library-program`). `ir/catalogue.rkt`:
+    the registry's operators as `cql.<Name>` with interp.rkt's own implementations (the algebra is
+    called, not copied), the forms interp.rkt evaluates itself as operations of their own (literals and
+    selectors, properties, references to definitions, parameters, terms and functions, retrieves,
+    terminology, a query's rows, `cql.fail`), `cql.is-true` the truth op, `cql-dialect`.
+    `ir/lower.rkt`: ELM -> Expr, clause for clause with interp.rkt's `compile-node`; a query is nested
+    `each` loops in its phases (sources and their null check, lets, each relationship an `any` over its
+    source for each row, where, an aggregate as `ir-aggregate`, return, dedup, an `ir-sort` whose keys
+    read the focus); a name a query binds is an IR variable, one bound elsewhere (a function's operand,
+    an enclosing evaluation's alias) is read from the environment as interp.rkt reads it. Lowering
+    never raises: an operator the registry lacks, a node it does not know, are `cql.fail` with the
+    evaluators' own messages, raised where they would raise. `ir/tree.rkt` (`cql-tree`, the reference)
+    and `ir/closure.rkt` (`cql-closure`, staged: lexical frames as vectors by address, registry
+    operators called with their operands' values as one list as interp.rkt's compiled evaluator calls
+    them, a call site keeping the overload it chose, the truth inlined). `ir/run.rkt`: a node lowered,
+    verified with the dialect and the back end, passed (each pass's output verified) and compiled once
+    per node and (back end, passes), kept by the node's identity. interp.rkt: the `ir` evaluator (its
+    runner filled in `ir-runner-maker` by cql/ir/run, which `elm-runner` loads by `dynamic-require` the
+    first time: a standalone build that wants the route must name `cql/ir/run` in `++lib`), a
+    `(module+ ir …)` of its internals, uncontracted, for the back ends, and two node caches so that a
+    node interp.rkt makes for terminology is the same object at every patient (`elm-code-def-codesystem*`
+    per code definition, `code-ref-node` per concept reference): the back ends' compile caches are by
+    identity, and a new node a patient was a new compilation a patient.
+  - **The passes** (`ir/passes.rkt`), both exact by first use: a part is computed where and when the
+    evaluators compute it first; an error stores nothing, so it is raised there and again at the next
+    use. `decorrelate`: for each loop O and each loop I in O's body, a costly part of O's body that reads
+    nothing O binds is kept for O's run (`cql.once`); a part of I's body that reads I's item and nothing
+    else is kept for that item (`cql.per`, keyed by the item, and only when I's items are the same at
+    every row of O — else no item recurs and the table only costs: `Lab Count` was slower until that
+    rule); a part that reads O's names and not the item is kept for I's run; the tables are made by a
+    `cql.cells` frame around the loop. `sort-keys`: a costly sort key kept for each item. Kept only what
+    is safe (reads no focus, sort row or memo frame, holds no nested sort or aggregate, is no truth
+    test) and costly (a call other than a read or a constructor).
+  - **Held.** `tests/ir-evaluator-test.rkt`: the HL7 suite's 3,590 expressions and outputs (through
+    fhir/ir/harness), the ELM corpus's 565 definitions and the eCQMs' 2,051 over the 76 patients, on six
+    arms (compiled, tree, ir-tree, ir-closure, each IR back end with the passes), every lowered program
+    verified: 0 differ. `tests/ir-generated-test.rkt`: seeded queries over CQL values (sources with
+    duplicates, nulls, empty and null lists; lets; with/without; where; return and return distinct;
+    sort by; aggregate; operations that raise) and FHIR joins over the eCQM data, a difference shrunk;
+    600 in the suite (`CQL_IR_GENERATED`, `CQL_IR_SEED`), one-off 32,000 over three seeds: 0 differ.
+    Under `CQL_ELM_EVALUATOR=ir`: `raco test -p cql`, the TCK 1820/1823 (also tree and no passes),
+    eCQM 71/76, QI-Core 188/190, QDM 31/31 and 16/26, kept translations 0 of 2,051, the population
+    test here and on workers; fhir-server's measure server 60/65; fhir-mcp's workspace, versions,
+    dependencies and artifacts tests.
+  - **Speed** (EXPERIMENTS.md has the tables; a shared machine): whole patients, the route alone level
+    with the compiled evaluator and with the passes 3.5x faster (54,427 records: 1,007 -> 965 -> 289 ms;
+    a sort by a converted time 304 -> 27, a `with` 481 -> 42); the population route 3 to 8% slower,
+    the passes changing nothing. So the default stays.
+  - **Not built**: a hash semijoin (no corpus `with` has a key); constant folding and the Boolean
+    rewrites (in a loop `decorrelate` already keeps constant parts once a run, out of one they are
+    computed once a definition, and no `and`/`or` has two constant operands); mutation analysis
+    (stopped by the owner).

@@ -91,3 +91,107 @@ the per-record ones.
   three are separate passes over the same records, and could be one.
 - An evaluation links its libraries and wraps its records afresh; a patient asked several rules in
   succession (decision support at the point of care) pays it each time.
+
+## The Core IR (phase 6 of fhir/docs/core-ir.md): the profile first (2026-12-11)
+
+Measured before anything was built, to decide whether lowering ELM to the Core IR can pay. The
+machine was shared (other agents' builds and tests): CPU time outside collection, the least of 7
+rounds. The MIMIC-IV demo is NOT on this machine, so the whole patients are SYNTHETIC, in its shape
+(a Patient, Encounters with periods, Observations of laboratory and chart items, potassium,
+creatinine and haemoglobin among them, seeded random — scratch `synth.rkt`): 3,398 records (20
+encounters), 6,180 (35) and 54,427 (120); 40% of the Observations laboratory, potassium values
+uniform on 0–10 (so half are "high": the real share is far lower, which makes a nested loop longer).
+
+**Where a whole patient's time goes** (`cds-bench.rkt` over the synthetic patients, 54,427 records,
+all rules 1,219 ms): the first code-filtered retrieve (`Potassium Results`: scoping, wrapping and
+grouping 48,554 Observations) 182 ms; `Latest Potassium Value` (a sort by `effective as dateTime`
+over 2,182 results) 363 ms; `Stays With High Potassium` (Encounters `with` potassium results `such
+that` value > 5.1 and the time `during` the stay) 566 ms; `Lab Count` (two nested `exists` queries
+an Observation) 88 ms; the rest under 7 ms each. Two of the four are query shapes:
+- **a sort re-evaluates its key at every comparison** (`sort-by-items`: ~24,000 comparisons, two key
+  evaluations each, each a FHIRHelpers conversion that parses the dateTime again). The same sort with
+  the key computed once an item (written by hand: `return Tuple { k: K, t: … } sort by t`): 324 ->
+  11 ms.
+- **a `with` evaluates its whole condition for every (outer, inner) pair**, and its inner source for
+  every outer row. Written by hand: the inner-only conjunct (`value > 5.1`) applied once an item and
+  the source kept, 465 -> 247 ms; with, besides, the inner-only part of the other conjunct (`K.effective`
+  converted) once an item and the outer-only part (`E.period` converted) once a row, 465 -> 28 ms (17x).
+On the MADiE cases (`population-bench.rkt`, Breast Cancer Screening, 2,900 patients, ~200 µs a patient)
+the profile is as row 14 left it: retrieves and code filtering (code-filter-parts resolving a
+CodePath per patient, membership) about a fifth, function calls a tenth, scoping a tenth, the rest
+flat. None of the four measures with test cases (Breast, Cervical, Controlling Blood Pressure,
+Diabetes > 9%) holds a `with` or `without`, and their sorts are over one to three items: **nothing an
+IR pass does on query shapes can show on the population route.**
+
+**The census** (scratch `census.rkt`: every library of the FHIR, QI-Core 2024, eCQM 2021 and QDM
+corpora that translates, 172; every `with`/`without`, 408):
+- a correlated EQUALITY conjunct a hash semijoin could key on (one side reads only the inner alias,
+  the other only outer names): **0 of 408**. The joins on ids the corpora do write are inequalities
+  (`Encounter2.id !~ Encounter1.id`) or a function (`references(M)`); 161 have a conjunct that reads
+  the inner alias alone (`OralAnticoagulant.status = 'active'`: a filter on the inner source).
+- a maximal part of the condition that reads only the inner alias and holds a call (a function, an
+  operator, a conversion): 313; one that reads only outer names: 336; either: **385 of 408**.
+- an inner source that reads no alias of the query: 408 of 408 (it is evaluated again for every row).
+So the semijoin the research survey names cannot pay on any published library here; what can is the
+general case it rests on — decorrelation of a `with`'s condition by keeping, at first use, each part
+that depends on one side only (per inner item, per outer row), and the inner source once a query
+evaluation — and a sort's key kept once an item. Both are exact under CQL's semantics by first use
+(the value, and an error raised where and as it is raised now: below). Neither shows on the
+population route; both show on a whole patient. Built on that measurement: CLAUDE.md, "CQL through the Core
+IR"; measured: below.
+
+## The Core IR: as built and measured (2026-12-11)
+
+What was built on the profile above is in CLAUDE.md, "CQL through the Core IR". The arms: `compiled`
+(interp.rkt's closure compiler, the default), `ir-closure` (ELM lowered to the Core IR and run by the
+staged back end, no pass), `ir-closure+passes` (with `decorrelate` and `sort-keys`). CPU time outside
+collection, the least of 25 rounds, the arms alternated 5 times in one process; the machine shared
+with other agents' builds and tests (1-minute load 2 to 4.7 throughout: it never fell under 1.5 while
+these were taken), so a few percent is noise. Every round's answers compared between the arms.
+
+**Whole patients** (the synthetic MIMIC-shaped patients of the profile; scratch `irbench.rkt`, ms):
+
+| records | compiled | ir-closure | ir-closure+passes |
+|---|---|---|---|
+| 3,398 | 39 | 37 | 11 |
+| 6,180 | 84 | 84 | 24 |
+| 54,427 | 1,007 | 965 | 289 |
+
+Per rule on 54,427: `Latest Potassium Value` 304 / 303 / 27 (`sort-keys`: the key converted once an
+item); `Stays With High Potassium` 481 / 456 / 42 (`decorrelate`: the potassium results' value test
+and effective time once an item, the stay's period once a row, the inner source once a query);
+`Potassium Results` 138 / 135 / 145 and `Lab Count` 73 / 61 / 64 (a retrieve and two `exists` the passes
+cannot help: no part of them is evaluated twice). So the passes take a whole patient 3.5x; the route
+without them is level with the compiled evaluator.
+
+**The population route** (the four QI-Core measures' MADiE cases, copied; scratch `popbench.rkt`,
+µs a patient; populations equal arm to arm):
+
+| measure | patients | compiled | ir-closure | ir-closure+passes |
+|---|---|---|---|---|
+| Breast Cancer Screening | 1,740 | 169 | 182 | 184 |
+| Cervical Cancer Screening | 2,900 | 88 | 92 | 91 |
+| Controlling High Blood Pressure | 900 | 279 | 289 | 297 |
+| Diabetes Glycemic Status > 9% | 1,075 | 235 | 249 | 247 |
+
+3 to 8% slower, the passes changing nothing, as the profile said they could not (no `with`, sorts of
+one to three items). A sampled profile of each route (Breast) shows the same functions in the same
+proportions (retrieval, terminology, conversions, overload dispatch): the difference is spread thin
+over the IR's frames (a vector a `let` and a loop item, where interp.rkt extends an immutable hash)
+and the runner's look-up of a node's compiled closure. Not chased further: it is within what the
+route costs, and the route is opt-in.
+
+**Constant folding: measured, not built** (scratch `fold-census.rkt`). Calls the lowered corpus
+libraries make of constants alone (no variable, data, clock, parameter or call of a library function),
+not already constants (literals and quantities are computed when compiled): FHIR corpus 292 (24 in a
+loop body), QI-Core 645 (294), eCQM 80 (29), QDM 137 (7), FHIRHelpers and the shipped libraries 93
+(0) — lists of literal codes and strings, constant intervals, `ToDecimal` of an integer literal. Out
+of a loop each is evaluated once a definition; in a loop, `decorrelate` already keeps every
+loop-invariant costly part once a loop run (a constant list among them), and on the population route
+the passes arm is level with the arm without them. There is nothing left for a fold to win. No call
+of `and`/`or`/`implies` has two constant operands, so the Boolean rewrites have nothing to rewrite;
+not built, so not checked exhaustively.
+
+**Held** (the details in CLAUDE.md): the IR differential (HL7 suite 3,590, ELM corpus 565, eCQMs
+2,051, six arms, every lowered program verified) 0 differ; generated queries 32,000 asked over three
+seeds, 0 differ. The TCK 1820/1823 under every IR configuration.
