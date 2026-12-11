@@ -1394,3 +1394,31 @@ operators, `if`/`case`. Layers:
     `CQL_ELM_EVALUATOR=compiled`; fhir-server 121,561 (the measure server 60/65), fhir-mcp 1,545,
     fhir-api 488, fhir-examples 5,209. tests/ir-evaluator-test.rkt still holds the three
     evaluators to the same results on six arms.
+
+- **Walked first, the Core IR when it has earned it** (2026-12-11; EXPERIMENTS.md, "A tier before
+  the IR"; the fhir repository's CLAUDE.md, "Preparing only what earns it"). `current-elm-evaluator`
+  is `'tiered` by default (interp.rkt, "the tier"). Lowering, passing and verifying a node costs
+  about 28 µs, and for a node evaluated a few times the walker is as quick as anything: `raco cql
+  --tck`, 3,600 expressions each run once, took 704 ms by the IR at once and 552 by the walker.
+  What the IR's route buys is in queries over data (3.5 times on a whole patient). So:
+  - a node that holds a query AND reads something its own text does not state (a retrieve, a
+    definition, a parameter, a function, an operand: `query-over-data?`) is the IR's at once; a
+    query over literals alone is as large as its text and is walked like any other node;
+  - any other node is walked (`eval-elm`, the reference) until its walks have visited
+    `current-compile-after` nodes (1,000; `CQL_COMPILE_AFTER`) — a count of work, `visits`, the
+    same from run to run — and is the IR's from then on;
+  - a function's body called from a walk of the tier's is asked of the tier too (the walker's
+    FunctionRef clause reads the continuation mark `callee-run-key`, which only the tier sets:
+    the `'tree` evaluator stays the walker throughout);
+  - the state is a box per node (`spent-of`, an ephemeron table by identity) that holds, once the
+    node is the IR's, its compiled form (`elm-compiler/ir`, new in ir/run.rkt): a node the IR
+    has taken costs one look-up, as it did before the tier.
+  `CQL_ELM_EVALUATOR=ir` is the IR for every node at once (the default of some hours earlier),
+  `compiled` and `tree` as before. interp.rkt loads ir/run.rkt in its own namespace (`from-ir`).
+  Held: tests/ir-evaluator-test.rkt has the arms `tiered` and `tiered-1` (a budget of one node:
+  whatever an earlier arm walked is the IR's): the HL7 suite's 3,590 expressions, the ELM
+  corpus's 565 definitions and the eCQMs' 2,051, 8 arms, 0 differ; `raco test -p cql` 1,526.
+  Measured (one machine, alternated): `raco cql --tck` 704 -> 545-563 ms (the baseline of
+  2026-12-09, before the IR: 551-556); populations level within this machine's noise (Controlling
+  High Blood Pressure 218.6-221.7 µs a patient tiered against 215.8-221.7 at once, Breast Cancer
+  Screening 150.0-152.3 against 145.1-153.4), whole patients level (20.3 / 36.3 / 390 ms).

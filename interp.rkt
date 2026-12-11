@@ -49,7 +49,9 @@
           [eval-elm/compiled (-> elm-expr? ienv? cql-value?)] ; the same, through the node's compiled closure
           [run-elm     (-> elm-expr? ienv? cql-value?)]  ; the same, by the evaluator current-elm-evaluator names
           [compile-elm (-> elm-expr? procedure?)]        ; ELM node -> (Env -> CqlValue), compiled once per node
-          [current-elm-evaluator (parameter/c (or/c 'compiled 'tree 'ir))]
+          [current-elm-evaluator (parameter/c (or/c 'tiered 'compiled 'tree 'ir))]
+          ;; the work a node is walked for before the Core IR takes it, in walker nodes
+          [current-compile-after (parameter/c exact-nonnegative-integer?)]
           [current-code-index? (parameter/c boolean?)]   ; code-filtered retrieves answered from records grouped by code
           ;; generic-codes : a resource and a code property -> its codes by the generic navigation (the
           ;; reference a retrieve's CodePath is held to, tests/code-path-test.rkt)
@@ -380,6 +382,7 @@
 ;; operator registry via apply-op.
 ;; eval-elm : ELM-Expr Env -> CqlValue
 (define (eval-elm node env)
+  (set! visits (add1 visits))
   (match node
     [(elm-literal vt v) (eval-literal vt v)]
     [(elm-null _) cql-null]
@@ -446,7 +449,10 @@
     [(elm-function-ref name lib operands sig)
      (define args (map (lambda (o) (eval-elm o env)) operands))
      (if (ienv-lib env)
-         (call-library-function (target-lib env lib) name args sig env)
+         ;; the body by the walker — or, when this walk is the tier's, by the tier (a body that
+         ;; holds a query over data is the Core IR's whoever calls it)
+         (call-library-function (target-lib env lib) name args sig env
+                                (continuation-mark-set-first #f callee-run-key eval-elm))
          (eval-function name args env))]
     [(elm-is operand type) (eval-is (eval-elm operand env) type)]
     [(elm-as operand type strict) (as-value (eval-elm operand env) type strict)]
@@ -499,13 +505,16 @@
 ;; Queries, function bodies and the operators' own algebra are shared with the tree walker (the query
 ;; engine and the library-function calls take the evaluator as an argument).
 
-;; current-elm-evaluator : 'ir | 'compiled | 'tree   which evaluator libraries and run-elm use. The
-;; default is 'ir: the route through the Core IR (ir/run.rkt: the node lowered, passed, verified and
-;; compiled by the back end CQL_IR_BACKEND names, with the passes CQL_IR_PASSES names). The
-;; environment variable CQL_ELM_EVALUATOR names another for a whole process: `compiled` the closure
-;; compiler of this module, `tree` the tree walker, the reference.
+;; current-elm-evaluator : 'tiered | 'ir | 'compiled | 'tree   which evaluator libraries and run-elm
+;; use. The default is 'tiered (below): the walker for a node that holds no query over data, until it has done
+;; `current-compile-after` nodes' worth of work, and the route through the Core IR from then on and
+;; for every node that holds one (ir/run.rkt: the node lowered, passed, verified and compiled by
+;; the back end CQL_IR_BACKEND names, with the passes CQL_IR_PASSES names). The environment variable
+;; CQL_ELM_EVALUATOR names another for a whole process: `ir` the Core IR for every node at once,
+;; `compiled` the closure compiler of this module, `tree` the tree walker, the reference.
 (define current-elm-evaluator
-  (make-parameter (case (getenv "CQL_ELM_EVALUATOR") [("tree") 'tree] [("compiled") 'compiled] [else 'ir])))
+  (make-parameter (case (getenv "CQL_ELM_EVALUATOR")
+                    [("tree") 'tree] [("compiled") 'compiled] [("ir") 'ir] [else 'tiered])))
 
 ;; elm-runner/ir : -> (ELM Env -> CqlValue)   the IR route's runner in force; ir/run.rkt is loaded the
 ;; first time one is asked for (this module cannot require it: the IR's modules read this one's
@@ -513,14 +522,84 @@
 ;; is asked for with every runtime library made); named as a runtime module path, so a standalone
 ;; build carries it
 (define-runtime-module-path-index ir-run-module "ir/run.rkt")
+(define (from-ir name)
+  (parameterize ([current-namespace (variable-reference->empty-namespace (#%variable-reference))])
+    (dynamic-require ir-run-module name)))
 (define ir-runner-maker #f)
 (define (elm-runner/ir)
-  (unless ir-runner-maker (set! ir-runner-maker (dynamic-require ir-run-module 'elm-runner/ir)))
+  (unless ir-runner-maker (set! ir-runner-maker (from-ir 'elm-runner/ir)))
   (ir-runner-maker))
+;; elm-compiler/ir : -> (ELM -> (Env -> CqlValue))   a node's compiled form by the runner in force
+(define ir-compiler-maker #f)
+(define (elm-compiler/ir)
+  (unless ir-compiler-maker (set! ir-compiler-maker (from-ir 'elm-compiler/ir)))
+  (ir-compiler-maker))
+
+;; ---- the tier --------------------------------------------------------------------------------
+;; Lowering a node, passing and verifying it costs about 28 µs (measured over the HL7 suite, where
+;; every expression runs once: 160 ms of a 740 ms run), and the walker is as quick as anything for a
+;; node evaluated a few times. What the Core IR's route buys is in queries (a sort's keys, a `with`'s
+;; condition: 3.5 times on a patient of 54,427 records). So: a node that holds a query over data is
+;; the IR's at once; any other is walked until its walks have visited `current-compile-after` nodes — a count of
+;; work, the same from run to run — and is the IR's from then on. A function's body called from a
+;; walk of the tier's is asked of the tier too (the mark below), so a query inside a function is
+;; never walked because its caller was.
+;; visits : the nodes the walker has visited in this process
+(define visits 0)
+(define current-compile-after
+  (make-parameter (let ([n (string->number (or (getenv "CQL_COMPILE_AFTER") ""))])
+                    (if (exact-nonnegative-integer? n) n 1000))))
+(define callee-run-key (make-continuation-mark-key 'cql-callee-run))
+;; query-over-data? : ELM -> Boolean   does the node hold a query, and read anything its own text does
+;; not state (a retrieve, a definition, a parameter, a function, an operand)? A query over literals
+;; alone is as large as its text, and is walked like any other node.
+(define (query-over-data? node)
+  ;; 1: a query; 2: something read from outside the text
+  (define (scan x)
+    (cond [(pair? x) (bitwise-ior (scan (car x)) (scan (cdr x)))]
+          [(prefab-struct-key x)
+           (for/fold ([m (cond [(elm-query? x) 1]
+                               [(or (elm-retrieve? x) (elm-expression-ref? x) (elm-function-ref? x)
+                                    (elm-operand-ref? x) (elm-parameter-ref? x))
+                                2]
+                               [else 0])])
+                     ([f (in-vector (struct->vector x) 1)])
+             (bitwise-ior m (scan f)))]
+          [else 0]))
+  (eqv? (scan node) 3))
+;; A Spent is a box of the visits a node's walks have cost; or of #t (the node is the IR's); or of
+;; (cons Compiler Compiled): the IR's compiled form of the node by that compiler, kept here so that a
+;; node the IR has taken costs this one look-up and not the IR's own as well.
+(define spent-by (make-ephemeron-hasheq))
+(define (spent-of node)
+  (or (hash-ref spent-by node #f)
+      (let ([b (box (if (query-over-data? node) #t 0))]) (hash-set! spent-by node b) b)))
+;; tiered-runner : Natural -> (ELM Env -> CqlValue)   the tier with that budget; the IR's compiler is
+;; asked for once, at the first node that is its (it reads the back end and the passes in force)
+(define (tiered-runner budget)
+  (define ir #f)
+  (define (by-ir b node env)
+    (unless ir (set! ir (elm-compiler/ir)))
+    (define c (ir node))
+    (set-box! b (cons ir c))
+    (c env))
+  (define (run node env)
+    (define b (spent-of node))
+    (define s (unbox b))
+    (cond [(pair? s) (if (eq? (car s) ir) ((cdr s) env) (by-ir b node env))]
+          [(or (eq? s #t) (>= s budget)) (by-ir b node env)]
+          [else
+           (define before visits)
+           (set-box! b (+ s 1))                       ; a walk that raises has cost one
+           (begin0 (with-continuation-mark callee-run-key run (eval-elm node env))
+                   (let ([s (unbox b)]) (when (number? s) (set-box! b (+ s (- visits before) -1)))))]))
+  run)
 
 ;; elm-runner : -> (ELM Env -> CqlValue)   the evaluator current-elm-evaluator names
 (define (elm-runner)
-  (case (current-elm-evaluator) [(tree) eval-elm] [(compiled) eval-elm/compiled] [else (elm-runner/ir)]))
+  (case (current-elm-evaluator)
+    [(tree) eval-elm] [(compiled) eval-elm/compiled] [(ir) (elm-runner/ir)]
+    [else (tiered-runner (current-compile-after))]))
 
 ;; run-elm : ELM Env -> CqlValue   one node by the current evaluator
 (define (run-elm node env) ((elm-runner) node env))

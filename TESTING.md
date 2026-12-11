@@ -96,7 +96,7 @@ racket tests/bench.rkt               # timings under both evaluators
 ## Performance
 
 `tests/bench.rkt` times the HL7 suite end to end, an evaluation loop, and the eCQM corpus, each under
-the tree walker and the closure compiler (`CQL_ELM_EVALUATOR=tree|compiled` selects one for a process; the default is the route through the Core IR, `tests/ir-evaluator-test.rkt`). On the 76 eCQM patients, with
+the tree walker and the closure compiler (`CQL_ELM_EVALUATOR=tree|compiled` selects one for a process; the default walks a definition first and takes the route through the Core IR once it has earned it, `tests/ir-evaluator-test.rkt`). On the 76 eCQM patients, with
 their data read up front, one patient takes about 0.32 ms.
 
 Translating used to be parsing, mostly: brag's parser of the grammar cost about 60 µs a token, and

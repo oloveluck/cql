@@ -502,12 +502,14 @@ value, compiled once per node and cached. Compiling never raises: an error is ra
 closure runs, as the tree walker would raise it, so an untaken branch raises nothing.}
 @defproc[(run-elm [node elm-expr?] [env ienv?]) cql-value?]{One node by the evaluator
 @racket[current-elm-evaluator] names.}
-@defparam[current-elm-evaluator evaluator (or/c 'ir 'compiled 'tree)]{Which evaluator libraries
-(@racket[make-rlib], @racket[run-library]) and @racket[run-elm] use. The default is @racket['ir]: the
-node is lowered to the family's intermediate representation, optimized and compiled once. The
-environment variable @tt{CQL_ELM_EVALUATOR} names another for a process: @tt{compiled} the closure
-compiler above, @tt{tree} the tree walker. All three give the same values and raise the same errors;
-@tt{tests/ir-evaluator-test.rkt} holds them to it.}
+@defparam[current-elm-evaluator evaluator (or/c 'tiered 'ir 'compiled 'tree)]{Which evaluator libraries
+(@racket[make-rlib], @racket[run-library]) and @racket[run-elm] use. The default is @racket['tiered]:
+a definition is run by the tree walker for its first evaluations, and once it has done enough work
+it is lowered to the family's intermediate representation, optimized and compiled once; a
+definition that holds a query over data is compiled at once. The environment variable
+@tt{CQL_ELM_EVALUATOR} names another for a process: @tt{ir} compiles every definition at once,
+@tt{compiled} is the closure compiler above, @tt{tree} the tree walker. All give the same values
+and raise the same errors; @tt{tests/ir-evaluator-test.rkt} holds them to it.}
 The semantics the operators rest on are the @tt{cql/interp/} modules — @tt{temporal} (durations,
 boundaries, date arithmetic), @tt{arith}, @tt{compare} (ordering, equality, equivalence) and
 @tt{interval} (relations, membership, set operations, expand/collapse) — each pure and tested alone.

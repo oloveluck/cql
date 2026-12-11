@@ -1,7 +1,8 @@
 #lang racket/base
 
-;;; ir/run.rkt — CQL through the Core IR: the route interp.rkt takes when `current-elm-evaluator` is
-;;; 'ir, the default (CQL_ELM_EVALUATOR=compiled|tree names another).
+;;; ir/run.rkt — CQL through the Core IR: the route interp.rkt's tier takes for a node that holds a
+;;; query over data, or that has been walked for its budget of work (`current-elm-evaluator`
+;;; 'tiered, the default), and for every node under 'ir (CQL_ELM_EVALUATOR=ir|compiled|tree).
 ;;;
 ;;; A Runner is (ELM Ctx -> Value), what interp.rkt's runtime libraries run a definition, a parameter's
 ;;; default, a term or a function body by. The IR's runner, for a node: its lowering (ir/lower), the
@@ -22,7 +23,7 @@
          "../elm/ast.rkt"
          "catalogue.rkt" "lower.rkt" "tree.rkt" "closure.rkt" "passes.rkt")
 
-(provide current-ir-backend current-ir-passes runner-for lowered-program elm-runner/ir)
+(provide current-ir-backend current-ir-passes runner-for lowered-program elm-runner/ir elm-compiler/ir)
 
 ;; current-ir-backend : (parameter 'closure | 'tree)
 (define current-ir-backend (make-parameter (if (equal? (getenv "CQL_IR_BACKEND") "tree") 'tree 'closure)))
@@ -40,14 +41,16 @@
     (error 'cql-ir "the lowering of ~s does not verify: ~s" node problems))
   (run-passes passes p #:verify (lambda (q) (verify-cql q backend))))
 
-;; RUNNERS : (hash (list Backend Selection) -> Runner)
+;; RUNNERS : (hash (list Backend Selection) -> (cons Runner (ELM -> (Ctx -> Value))))
 (define RUNNERS (make-hash))
 
 ;; runner-for : 'closure|'tree String|#f -> Runner
-(define (runner-for backend selection)
+(define (runner-for backend selection) (car (made backend selection)))
+(define (made backend selection)
   (hash-ref! RUNNERS (list backend selection) (lambda () (make-runner backend selection))))
 
-;; make-runner : 'closure|'tree String|#f -> Runner
+;; make-runner : 'closure|'tree String|#f -> (cons Runner (ELM -> (Ctx -> Value)))   the runner, and
+;; a node's compiled form by it
 (define (make-runner backend selection)
   (define passes (select-passes cql-passes (or selection "all")))
   (define name (if (eq? backend 'tree) 'cql-tree 'cql-closure))
@@ -64,16 +67,21 @@
       [_ (or (hash-ref nodes node #f)
              (let ([c (make)]) (hash-set! nodes node c) c))]))
   (define (run node ctx) ((compiled node) ctx))
-  run)
+  (cons run compiled))
 
-;; elm-runner/ir : -> Runner   the runner the two parameters name
-(define last-runner (vector #f #f #f))   ; the last (backend selection runner) asked for
-(define (elm-runner/ir)
+;; made-for : -> (cons Runner (ELM -> (Ctx -> Value)))   what the two parameters name
+(define last-made (vector #f #f #f))   ; the last (backend selection made) asked for
+(define (made-for)
   (define b (current-ir-backend)) (define p (current-ir-passes))
-  (define v last-runner)
+  (define v last-made)
   (if (and (eq? (vector-ref v 0) b) (equal? (vector-ref v 1) p))
       (vector-ref v 2)
-      (let ([r (runner-for b p)]) (set! last-runner (vector b p r)) r)))
+      (let ([r (made b p)]) (set! last-made (vector b p r)) r)))
+;; elm-runner/ir : -> Runner   the runner the two parameters name
+(define (elm-runner/ir) (car (made-for)))
+;; elm-compiler/ir : -> (ELM -> (Ctx -> Value))   a node's compiled form by that runner, for a caller
+;; that keeps it with the node (interp.rkt's tier)
+(define (elm-compiler/ir) (cdr (made-for)))
 
 ;; the back ends, for fhir/ir/backend (and its harness): a program of no params over an environment
 (define ((supports? name) p)

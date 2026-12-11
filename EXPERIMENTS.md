@@ -297,3 +297,32 @@ passed, verified and run once: the worst case for a route that compiles more); a
 patient from the command line 918 and 932 ms; Controlling High Blood Pressure 225-231 -> 232-244 µs
 a patient, Breast Cancer Screening 152-160 and 155-161. A whole patient (54,427 records) 1,007 ->
 289 ms, measured when the passes were built. Kept: `CQL_ELM_EVALUATOR=compiled|tree`.
+
+## A tier before the IR (2026-12-11)
+**Hypothesis.** The route through the Core IR costs every node its lowering (about 28 µs) and a
+process its modules (40 ms), and repays it only in queries over data and in nodes evaluated many
+times; the walker in front of it gives one-shot work its old speed and costs populations nothing.
+
+**Measured first.** `raco cql --tck` (3,600 expressions, each run once), least of six runs: the
+IR at once 704 ms, the walker 552, the baseline of 2026-12-09 551. Of the suite's 1,835
+expressions 44 are queries, all over literals.
+
+**Built** (interp.rkt, "the tier"; CLAUDE.md has the rules): `'tiered` is the default evaluator —
+a node that holds a query over data is the IR's at once; any other is walked until its walks have
+visited 1,000 nodes; a function body called from a tiered walk is asked of the tier.
+
+**Three cuts.** (1) Every query to the IR at once: the suite 603-610 ms (the 44 literal queries
+load the IR's modules and are lowered). (2) A query that reads nothing but its own text is walked
+like any other node: 545-563 ms. (3) The promoted path made two look-ups a node (the tier's box,
+then the IR's own table): the box now holds the node's compiled form.
+
+**Result** (alternated on one machine; four alternations for the populations):
+
+| | IR at once | tiered |
+|---|---|---|
+| `raco cql --tck` | 686-704 ms | 545-563 ms |
+| Controlling High Blood Pressure, a patient | 215.8-221.7 µs | 218.6-221.7 (one run 228) |
+| Breast Cancer Screening, a patient | 145.1-153.4 µs | 150.0-152.3 |
+| eight rules over a patient of 3,398 / 6,180 / 54,427 records | 20.1 / 36.5 / 385 ms | 20.3 / 36.3 / 390 |
+
+Kept: the one-shot command is the baseline's again, and the rest is inside this machine's noise.

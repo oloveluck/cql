@@ -20,7 +20,8 @@
          (only-in cql/parser/parse parse-cql-expr)
          (only-in cql/parser/ast cql-library-defs cql-def? cql-def-name)
          (only-in cql/compile compile-expr)
-         (only-in cql/interp eval-elm eval-elm/compiled make-ienv current-elm-evaluator)
+         (only-in cql/interp eval-elm eval-elm/compiled make-ienv current-elm-evaluator
+                  current-compile-after run-elm)
          (only-in cql/error cql-error? cql-error-string)
          cql/run
          (only-in cql/ir/run runner-for current-ir-backend current-ir-passes)
@@ -37,7 +38,10 @@
 (define-runtime-path ecqm "vendor/ecqm")
 
 ;; arms : the arms, the reference first
-(define arms '(compiled tree ir-tree ir-closure ir-tree+passes ir-closure+passes))
+;; tiered is the default evaluator (the walker for a node without a query until it has done its
+;; budget of work, the Core IR after and for every query); tiered-1 the same with a budget of one
+;; node, so whatever an earlier arm walked is the IR's and the rest crosses over at its second use.
+(define arms '(compiled tree ir-tree ir-closure ir-tree+passes ir-closure+passes tiered tiered-1))
 
 ;; cql-outcome : (-> Value) -> Outcome
 (define (cql-outcome thunk)
@@ -50,6 +54,8 @@
   (case arm
     [(compiled) (parameterize ([current-elm-evaluator 'compiled]) (thunk))]
     [(tree) (parameterize ([current-elm-evaluator 'tree]) (thunk))]
+    [(tiered) (parameterize ([current-elm-evaluator 'tiered]) (thunk))]
+    [(tiered-1) (parameterize ([current-elm-evaluator 'tiered] [current-compile-after 1]) (thunk))]
     [else
      (define s (symbol->string arm))
      (parameterize ([current-elm-evaluator 'ir]
@@ -64,6 +70,7 @@
      (case arm
        [(compiled) (eval-elm/compiled node env)]
        [(tree) (eval-elm node env)]
+       [(tiered tiered-1) (with-arm arm (lambda () (run-elm node env)))]
        [else (with-arm arm (lambda () ((runner-for (current-ir-backend) (current-ir-passes)) node env)))]))))
 
 ;; ---- the HL7 suite, through fhir/ir/harness -------------------------------------------------------
