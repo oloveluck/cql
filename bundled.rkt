@@ -25,7 +25,9 @@
 (require (for-syntax racket/base racket/file racket/fasl compiler/cm-accomplice)
          racket/contract racket/fasl racket/promise racket/runtime-path
          (only-in "parser/ast.rkt" cql-library?)
-         (only-in "elm/ast.rkt" elm-library?))
+         (only-in "elm/ast.rkt" elm-library?)
+         (only-in "interp.rkt" register-native-provider!)
+         (only-in "native/fhirhelpers.rkt" fhirhelpers-natives))
 
 (provide
  (contract-out
@@ -96,6 +98,13 @@
 (define (bundled-elm name version)
   (define stem (stem-of name version))
   (and stem (force (forms-elm (hash-ref shipped stem)))))
+
+;; The shipped libraries' definitions are the references the engine's natives answer for
+;; (native/fhirhelpers.rkt; interp.rkt, "native functions"): a library whose function is equal to
+;; one of them, and calls only such functions of its own, is answered without interpreting its CQL.
+;; Read when a native is first looked for.
+(register-native-provider!
+ (lambda () (for*/list ([f (in-hash-values shipped)] [r (in-list (fhirhelpers-natives (force (forms-elm f))))]) r)))
 
 (define-runtime-path libraries "libraries")
 (define (bundled-file name version)

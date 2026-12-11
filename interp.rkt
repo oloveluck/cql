@@ -60,12 +60,17 @@
           ;; terms and runtime): what an explanation evaluates a definition's parts with
           [rlib-eval   (-> rlib? elm-expr? cql-value?)]
           ;; rlib-call : a library's function applied to values (a measure observation per episode)
-          [rlib-call   (-> rlib? string? (listof cql-value?) cql-value?)]
+          ;; (#:signature: the overload whose operand types are these, as a call the translator wrote)
+          [rlib-call   (->* (rlib? string? (listof cql-value?)) (#:signature (or/c #f list?)) cql-value?)]
           [runtime     (->* (procedure? procedure? (or/c exact-integer? #f)) (#:vocabularies hash?) runtime?)]
           [runtime?    (-> any/c boolean?)]
           [rlib?       (-> any/c boolean?)]
           [ienv?       (-> any/c boolean?)]
-          [test-equal? (-> any/c any/c boolean?)]))   ; value comparison for the conformance harness
+          [test-equal? (-> any/c any/c boolean?)]    ; value comparison for the conformance harness
+          ;; current-natives? : whether a library function with a native is answered by it (else its
+          ;; body runs); register-native-provider! : a thunk answering (listof (cons def Builder))
+          [current-natives? (parameter/c boolean?)]
+          [register-native-provider! (-> (-> list?) void?)]))
 
 ;; ---- interpreter environment ----------------------------------------------
 ;; defs: name(string) -> promise-of-value ; operands: name(string) -> value ; funcs: name -> elm-function-def ;
@@ -267,9 +272,9 @@
 ;; rlib-eval : rlib ELM -> value   one expression in the library's context
 (define (rlib-eval rl expr)
   (in-library rl (lambda () ((elm-runner) expr (rlib-env rl)))))
-;; rlib-call : rlib name (listof value) -> value   a function of the library applied to values
-(define (rlib-call rl name args)
-  (in-library rl (lambda () (call-library-function rl name args #f (rlib-env rl) (elm-runner)))))
+;; rlib-call : rlib name (listof value) [#:signature] -> value   a function of the library applied to values
+(define (rlib-call rl name args #:signature [sig #f])
+  (in-library rl (lambda () (call-library-function rl name args sig (rlib-env rl) (elm-runner)))))
 
 ;; target-lib : env alias|#f -> rlib|#f   the library a qualified reference points into
 (define (target-lib env alias)
@@ -524,7 +529,8 @@
      (compile-query sources lets rels where ret ret-distinct sort agg)]
     [(elm-instance class-type elems)
      (define fields (for/list ([te (in-list elems)]) (cons (elm-tuple-elem-name te) (compile-elm (elm-tuple-elem-value te)))))
-     (lambda (env) (build-instance class-type (for/list ([f (in-list fields)]) (cons (car f) ((cdr f) env)))))]
+     (define make (instance-maker class-type))
+     (lambda (env) (make (for/list ([f (in-list fields)]) (cons (car f) ((cdr f) env)))))]
     [(elm-nary op operands _rt) (compile-op op operands)]
     [(elm-unary op operand _rt) (compile-op op (list operand))]
     [(elm-interval low high lc hc)
@@ -662,6 +668,14 @@
 ;; does not depend on the argument values, so it is memoised in the rlib.
 (define (call-library-function rl name args sig env [run eval-elm] [site #f])
   (define f (or (site-overload site rl args) (chosen-overload rl name args sig site)))
+  (define native (and (current-natives?) (native-of rl f)))
+  (define v (if native
+                (apply native (lambda (n s as) (call-library-function rl n as s env run #f)) args)
+                declined))
+  (if (eq? v declined) (call-body rl f args env run) v))
+;; call-body : rlib def args env run -> CqlValue   the function's body evaluated with its operands bound
+(define (call-body rl f args env run)
+  (define name (elm-function-def-name f))
   (define body (elm-function-def-expression f))
   (when (eq? body 'external) (fail (format "external function ~a has no implementation" name)))
   (define env* (struct-copy ienv (lib-env rl env)
@@ -704,6 +718,99 @@
                                 (loop (cdr cs) (cdr as)))])))
          (vector-ref v 2))))
 (define (record-class a) (cons (model-node-model a) (model-node-type a)))
+
+;; ---- native functions ---------------------------------------------------------------------------
+;; A library's function may be answered by a Native: a Racket procedure that computes what its body
+;; computes, without binding operands, copying the environment or evaluating the body. Two kinds:
+;; - an accessor: a function of one operand whose body reads one property of it (`value.value`), in
+;;   any library: answered by the property reader the body's Property node would use;
+;; - a reference: a definition registered with a Builder (register-native-provider!; cql/bundled
+;;   registers the shipped libraries'), answered when the library's definition is equal? to it, its
+;;   body reads nothing of its library but its own functions, and each function it calls resolves in
+;;   the calling library to a definition that has a native too: a library's own variant of a callee
+;;   is never bypassed.
+;; A Native is (Call CqlValue ... -> CqlValue | declined). `declined` hands the call back to the body
+;; (an argument of a shape the native does not take: the native need only be exact on what it takes);
+;; Call is (name signature args -> CqlValue), a call of the library's own function by the usual route.
+;; A Builder is (elm-function-def Callee -> Native | #f), Callee = (name signature -> Native | #f); a
+;; builder reads the constants it needs (class names, literals) from the definition, #f when the
+;; definition is not of the shape it reads.
+;; The decision is made once per definition (by identity); CQL_EXPERIMENT_OFF=NATIVES, or
+;; `current-natives?` #f, runs every body (tests/native-test.rkt holds the two to the same answers).
+(define declined (string->uninterned-symbol "declined"))
+(define current-natives? (make-parameter (not (experiment-off? "NATIVES"))))
+(define native-providers '())
+(define native-references #f)          ; name -> (listof (cons def Builder)), made at first use
+(define (register-native-provider! p)
+  (set! native-providers (cons p native-providers))
+  (set! native-references #f))
+(define natives (make-ephemeron-hasheq)) ; def -> Native | #f
+(define undecided (string->uninterned-symbol "undecided"))
+
+;; references : -> (hash name -> (listof (cons def Builder)))
+(define (references)
+  (or native-references
+      (let ([h (for*/fold ([h (hash)]) ([p (in-list native-providers)] [r (in-list (p))])
+                 (hash-update h (elm-function-def-name (car r)) (lambda (l) (cons r l)) '()))])
+        (set! native-references h)
+        h)))
+
+;; native-of : rlib def -> Native | #f
+(define (native-of rl f) (native-of* rl f '()))
+(define (native-of* rl f seen)
+  (define known (hash-ref natives f undecided))
+  (cond [(not (eq? known undecided)) known]
+        [(memq f seen) #f]
+        [else (let ([n (find-native rl f (cons f seen))]) (hash-set! natives f n) n)]))
+
+;; find-native : rlib def (listof def) -> Native | #f
+(define (find-native rl f seen)
+  (or (accessor-native f)
+      (for/or ([r (in-list (hash-ref (references) (elm-function-def-name f) '()))])
+        (and (equal? (car r) f)
+             (let ([body (elm-function-def-expression f)])
+               (and (only-local-calls? body)
+                    (let ([callee (lambda (name sig) (callee-native rl name sig seen))])
+                      (and (for/and ([c (in-list (local-calls body))]) (callee (car c) (cdr c)))
+                           ((cdr r) f callee)))))))))
+
+;; accessor-native : def -> Native | #f
+(define (accessor-native f)
+  (match f
+    [(elm-function-def _ _ _ (list (elm-operand-def o _)) _ (elm-property (elm-operand-ref o2) path #f) _)
+     #:when (equal? o o2)
+     (define read (property-accessor path))
+     (lambda (call x) (read x))]
+    [_ #f]))
+
+;; callee-native : rlib name signature (listof def) -> Native | #f   the native of the overload a
+;; call with this signature takes in the library (as chosen-overload takes it), #f when that is not
+;; decided by the signature alone or the overload has none
+(define (callee-native rl name sig seen)
+  (define cands (hash-ref (rlib-funcs rl) name '()))
+  (define (types g) (map elm-operand-def-type (elm-function-def-operands g)))
+  (define g (cond [(and (pair? cands) (null? (cdr cands))) (car cands)]
+                  [sig (findf (lambda (g) (equal? (types g) sig)) cands)]
+                  [else #f]))
+  (and g (native-of* rl g seen)))
+
+;; elm-walk : ELM (node -> Void) -> Void   every prefab node inside, outermost first
+(define (elm-walk x f)
+  (cond [(prefab-struct-key x) (f x) (for ([y (in-vector (struct->vector x) 1)]) (elm-walk y f))]
+        [(pair? x) (elm-walk (car x) f) (elm-walk (cdr x) f)]
+        [else (void)]))
+;; local-calls : ELM -> (listof (cons name signature))   the calls of the library's own functions
+(define (local-calls body)
+  (define cs '())
+  (elm-walk body (lambda (n) (match n [(elm-function-ref name #f _ sig) (set! cs (cons (cons name sig) cs))] [_ (void)])))
+  (reverse cs))
+;; only-local-calls? : ELM -> Boolean   reads nothing of a library but calls of its own functions
+(define (only-local-calls? body)
+  (let/ec k
+    (elm-walk body (lambda (n) (when (or (elm-expression-ref? n) (elm-parameter-ref? n) (elm-identifier-ref? n)
+                                         (elm-term-ref? n) (match n [(elm-function-ref _ lib _ _) (and lib #t)] [_ #f]))
+                                 (k #f))))
+    #t))
 
 ;; fitting-overload : (listof elm-function-def) (listof value) (elm-function-def -> types) -> def|#f
 ;; the first overload whose operand types the arguments fit. A call the translator wrote without a
@@ -946,18 +1053,24 @@
 
 ;; build-instance : String (Listof (cons Symbol CqlValue)) -> CqlValue
 ;; the known System class selectors build their carrier; anything else is a structured tuple
-(define (build-instance class-type* fields)
+(define (build-instance class-type fields) ((instance-maker class-type) fields))
+;; instance-maker : class-type -> ((listof (cons Symbol CqlValue)) -> CqlValue)   the class read once
+(define (instance-maker class-type*)
   ;; the System namespace is optional: "{urn:hl7-org:elm-types:r1}Code" = "System.Code" = "Code"
   (define class-type (let ([m (regexp-match #rx"^{urn:hl7-org:elm-types:r1}(.*)$" class-type*)]) (if m (cadr m) class-type*)))
-  (define (f k) (cond [(assq k fields) => cdr] [else cql-null]))
-  (define (fs k) (let ([v (f k)]) (if (string? v) v #f)))
+  (define ((field fields) k) (cond [(assq k fields) => cdr] [else cql-null]))
+  (define ((string-field fields) k) (let ([v ((field fields) k)]) (if (string? v) v #f)))
   (case class-type
-    [("Code" "System.Code") (cql-code (fs 'code) (fs 'system) (fs 'version) (fs 'display))]
+    [("Code" "System.Code")
+     (lambda (fields) (define fs (string-field fields)) (cql-code (fs 'code) (fs 'system) (fs 'version) (fs 'display)))]
     [("Concept" "System.Concept")
-     (cql-concept (let ([c (f 'codes)]) (cond [(list? c) c] [(cql-code? c) (list c)] [else '()])) (fs 'display))]
+     (lambda (fields)
+       (cql-concept (let ([c ((field fields) 'codes)]) (cond [(list? c) c] [(cql-code? c) (list c)] [else '()]))
+                    ((string-field fields) 'display)))]
     [("Quantity" "System.Quantity")
-     (let ([v (f 'value)]) (if (num? v) (fp-quantity (->dec v) (or (fs 'unit) "1") #f) cql-null))]
-    [else (cql-obj class-type (for/hash ([kv (in-list fields)]) (values (car kv) (cdr kv))))]))
+     (lambda (fields)
+       (let ([v ((field fields) 'value)]) (if (num? v) (fp-quantity (->dec v) (or ((string-field fields) 'unit) "1") #f) cql-null)))]
+    [else (lambda (fields) (cql-obj class-type (for/hash ([kv (in-list fields)]) (values (car kv) (cdr kv)))))]))
 
 ;; singleton from : the sole element of a list (empty -> null, >1 -> error)
 (define (singleton-from x)
@@ -1577,6 +1690,9 @@
 ;; The IR's lowering and back ends (cql/ir) are a third evaluator over THIS module's algebra and
 ;; runtime: they call the same procedures the two evaluators here call, so each operation means one
 ;; thing. Provided without contracts, as the engine's own modules call one another.
+(module+ native
+  (provide declined property-accessor instance-maker as-value record-class fail callee-native))
+
 (module+ ir
   (provide (struct-out ienv) (struct-out op) OPS ir-runner-maker
            eval-literal build-instance as-value eval-is convert-to retrieve in-valueset-apply

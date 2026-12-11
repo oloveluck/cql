@@ -1292,3 +1292,55 @@ operators, `if`/`case`. Layers:
     rewrites (in a loop `decorrelate` already keeps constant parts once a run, out of one they are
     computed once a definition, and no `and`/`or` has two constant operands); mutation analysis
     (stopped by the owner).
+
+- **FHIRHelpers native in the engine** (2026-12-11; the owner: "FHIRHelpers should be integrated into
+  the engine natively. It is used a lot in many CQL Libraries and there is no need to interpret it
+  every time"). Measured first (temporary counters, Breast Cancer Screening's MADiE patients): about
+  680 closure calls a patient in ~290 µs, so dispatch was 1–2% and machine code per node would not
+  pay; FHIRHelpers' calls were ~8 a patient at 8.4 µs each, 23% — `ToValue` (a `case` of ~30 `is`
+  tests) most of it, and each call bound its operands in a hash and copied the environment.
+  - **The engine, model-neutral** (interp.rkt, "native functions"): `call-library-function`, which
+    the tree walker, the closure compiler and the IR route all call, applies a function's Native to
+    the argument values when it has one, else runs the body (`call-body`). A Native is decided once
+    per definition: an ACCESSOR (one operand, the body a property read of it — FHIRHelpers' ~250
+    `ToString(value X): value.value`, in any library) is the engine's property reader; a REFERENCE
+    definition registered with a Builder (`register-native-provider!`) is used when the library's
+    definition is `equal?` to it, its body reads nothing of its library but its own functions, and
+    every function it calls resolves in the CALLING library to a definition that has a native too
+    (`callee-native`) — a library's own variant of a callee is never bypassed. A native may answer
+    `declined` (an argument of a shape it does not take), and the body runs. `current-natives?`
+    (CQL_EXPERIMENT_OFF=NATIVES) runs every body. `instance-maker` (an instance's class read once:
+    `build-instance` ran a regular expression on it at every call) is the constructors' one form.
+  - **FHIRHelpers** (native/fhirhelpers.rkt, FHIR's, so outside the engine): a Builder per conversion
+    (`ToCode`, `ToConcept`, `ToCalendarUnit`, `ToQuantity`, `ToQuantityIgnoringComparator`,
+    `ToRatio`, the three `ToInterval`s, `ToValue`, `ToValueSet`, `reference`), each MATCHING the
+    whole definition and reading its constants from it (class names, literals, the types of `as`),
+    answering by the engine's primitives (`property-accessor`, `instance-maker`, `make-interval-value`,
+    `as-value`, `node-is?`). `ToValue` chooses its arm once per class (`record-class`). Every path on
+    which the body raises (a comparator, a system that is not UCUM's or the calendar's) is declined,
+    so the CQL raises its own `Message` error. cql/bundled registers the shipped versions' definitions
+    (4.0.1, 4.4.000, 5.0.0, 6.0.0-ballot4): every conversion of each is recognised, and a FHIRHelpers
+    of the same text beside a library (the QI-Core corpus's) is answered too.
+  - **A date is parsed once a text** (representation.rkt `parsed-date`, `parsed-datetime`: a weak table
+    by the string; the evaluation offset applied after, at every read): reading a dateTime was 3.5 µs,
+    0.5 now — the rest of `ToInterval(Period)`'s cost, and every library's date reads.
+  - **Held** (`tests/native-test.rkt`, 10 s): every one-operand function of every FHIRHelpers here
+    (the four shipped, the QI-Core corpus's, the eCQM corpus's 4.0.001, the CQL IG's, CQF Common's)
+    called with its own signature (`rlib-call #:signature`) on the corpora's values of its type
+    (each element of the QI-Core cases, the eCQM patients and US Core's examples read through the
+    model), changed copies (an element removed, a primitive given by its extensions alone, values
+    from other records, comparators, systems, units, partial dates), Ratios and Ranges made of the
+    corpora's Quantities, null and values that are no model's: 95,602 calls, natives on and off, 0
+    differ; each conversion of 4.4.000 ran natively (did not decline) at least 31 times; whole
+    programs on and off: eCQM 2,051 definitions, QI-Core 190 cases, ELM corpus 565 definitions, 0
+    differ. The model-neutral test passes. Every floor where it was (TCK 1820/1823, eCQM 71/76,
+    QI-Core 188/190, the IR route's), fhir-server's measure server 60/65, fhir-api 488.
+  - **Measured** (tests/population-bench.rkt, least CPU of seven rounds, two alternations, one
+    machine; "before" the committed code in a worktree shadowing the package): Breast 278–287 ->
+    213–223 µs a patient (natives alone 256–261 -> 213–223), Controlling High Blood Pressure 460 ->
+    310–329 (natives alone 421–429 -> 310–329). The population at 200 copies (fhir-examples'
+    compare/fhir4ds, one run each, one thread): blood pressure 6.36 -> 4.93 s, Diabetes 4.40 ->
+    3.04, Cervical 1.53 -> 1.20, Breast level within that run's noise.
+  - The population bench cannot time Cervical or Diabetes: it requires every copy to match its
+    case's MeasureReport, and 11 Cervical cases point to MADiE's pre-export patient id (the compare
+    harness repairs that) and 2 Diabetes cases are the known disagreements.

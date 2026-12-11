@@ -195,3 +195,30 @@ not built, so not checked exhaustively.
 **Held** (the details in CLAUDE.md): the IR differential (HL7 suite 3,590, ELM corpus 565, eCQMs
 2,051, six arms, every lowered program verified) 0 differ; generated queries 32,000 asked over three
 seeds, 0 differ. The TCK 1820/1823 under every IR configuration.
+
+## FHIRHelpers native (2026-12-11)
+
+Hypothesis (the owner's): interpreting FHIRHelpers at every call is a large share of a measure's
+time, and the library should be part of the engine. Measured first, Breast Cancer Screening's MADiE
+patients copied 100 times, temporary counters in `call-library-function`:
+
+| | a patient |
+|---|---|
+| closure calls (any node) | ~680, a few ns each: dispatch 1–2% |
+| FHIRHelpers calls | ~8, 8.4 µs each: 69 µs, 23% |
+| `ToValue` alone (11,680 calls of Breast's 1,160 patients) | 104 ms of 836 |
+
+So not machine code per node (FHIRPath's ir-chez said the same), but the library's functions done
+natively: the call's operand hash and environment copy, the `case` of thirty `is` tests in `ToValue`
+(now chosen once per class), the query in `ToConcept`. Then `ToInterval(Period)` stayed at ~8 µs
+with or without a native: reading a dateTime parsed its text every time (3.5 µs), now remembered by
+the text (0.5 µs).
+
+Result (least CPU of seven rounds, two alternations; "before" = the committed code):
+
+| measure | before | natives off (dates cached) | natives on |
+|---|---|---|---|
+| Breast Cancer Screening | 278–287 µs | 256–261 | 213–223 |
+| Controlling High Blood Pressure | 460–462 | 421–429 | 310–329 |
+
+Kept. Held by tests/native-test.rkt (CLAUDE.md, "FHIRHelpers native in the engine").

@@ -489,9 +489,8 @@
     ["Decimal" (cond [(number? v) (or (parse-decimal (number->string (if (and (inexact? v) (integer? v)) (inexact->exact v) v))) cql-null)]
                      [(string? v) (or (parse-decimal v) cql-null)]
                      [else cql-null])]
-    ["Date" (or (and (string? v) (parse-fp-date v)) cql-null)]
-    ["DateTime" (or (and (string? v) (let ([mo (or (parse-fp-datetime v) (parse-fp-date v) (parse-fp-datetime (offset-with-colon v)))])
-                                       (and mo (with-offset mo))))
+    ["Date" (or (and (string? v) (parsed-date v)) cql-null)]
+    ["DateTime" (or (and (string? v) (let ([mo (parsed-datetime v)]) (and mo (with-offset mo))))
                     cql-null)]
     ["Time" (or (and (string? v) (parse-fp-time v)) cql-null)]
     ;; (a Code written as an object holding its code object: a component's `code`)
@@ -512,6 +511,15 @@
     [_ (cond [(string? v) v] [(number? v) v] [(boolean? v) v] [else cql-null])]))
 ;; offset-with-colon : string -> string   ISO 8601's basic offset (+0000, as cqm-models writes some
 ;; DateTimes) in the extended form the DateTime grammar reads (+00:00)
+;; parsed-date, parsed-datetime : String -> Moment|#f   a record's date text read as a moment, once:
+;; parsing is a pure function of the text (3.5 µs a dateTime, a measure reads a record's dates many
+;; times), so the moment is remembered by the text for as long as the text lives; the evaluation's
+;; offset (with-offset) is applied after, at every read
+(define parsed-dates (make-weak-hash))
+(define parsed-datetimes (make-weak-hash))
+(define (parsed-date v) (hash-ref! parsed-dates v (lambda () (parse-fp-date v))))
+(define (parsed-datetime v)
+  (hash-ref! parsed-datetimes v (lambda () (or (parse-fp-datetime v) (parse-fp-date v) (parse-fp-datetime (offset-with-colon v))))))
 (define (offset-with-colon s) (regexp-replace #px"([+-][0-9]{2})([0-9]{2})$" s "\\1:\\2"))
 ;; quantity-value : json Shapes -> Quantity|null   {value, unit}: the unit from the first key present
 (define (quantity-value v sh)
