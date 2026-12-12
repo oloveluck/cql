@@ -45,7 +45,10 @@
   [compile-library/diagnostics (-> cql-library? (values (or/c elm-library? #f) (listof cql-error?) list?))]
   [compile-library/partial (-> cql-library? (values (or/c elm-library? #f) (listof cql-error?)))]
   ;; compile-expr : cql-expression-AST -> (ok elm-expr) | (err cql-error)  (bare-expression entry)
-  [compile-expr    (-> any/c (or/c ok? err?))]))
+  [compile-expr    (-> any/c (or/c ok? err?))]
+  ;; library-expression-compiler : cql-library -> (cql-expression-AST -> (ok elm-expr) | (err cql-error))
+  ;; an expression translated IN a library, as one more definition of it would be
+  [library-expression-compiler (-> cql-library? (-> any/c (or/c ok? err?)))]))
 
 ;; current-library-resolver : (parameter (symbol (or string #f) -> (or cql-library #f)))
 ;; finds an included library's source AST by name and version; #f = unknown (references into it still
@@ -204,6 +207,20 @@
     (parameterize ([current-lctx empty-lctx] [compile-memo (make-hasheq)])
       (define-values (node _t) (compile ast empty-cenv))
       (ok node))))
+
+;; library-expression-compiler : cql-library -> (cql-ast -> (ok elm-node) | (err cql-error))
+;; an expression translated IN a library: its definitions, parameters, terminology, functions and
+;; includes are in scope, as for one more definition of it (how a definition that holds its logic
+;; as an inline expression — a plan's dynamic value — is read). The library's context is made once,
+;; with the resolver in force now; a definition the expression names is translated when it is named.
+(define (library-expression-compiler lib)
+  (define resolver (current-library-resolver))
+  (define lx (parameterize ([current-library-resolver resolver]) (make-lctx lib)))
+  (lambda (ast)
+    (with-handlers ([cql-error? (lambda (e) (err e))])
+      (parameterize ([current-lctx lx] [compile-memo (make-hasheq)] [current-library-resolver resolver])
+        (define-values (node _t) (compile ast empty-cenv))
+        (ok node)))))
 
 ;; assemble-library : cql-library lctx -> elm-library   every section, statements in source order
 (define (assemble-library lib lx)

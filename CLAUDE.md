@@ -1422,3 +1422,41 @@ operators, `if`/`case`. Layers:
   2026-12-09, before the IR: 551-556); populations level within this machine's noise (Controlling
   High Blood Pressure 218.6-221.7 µs a patient tiered against 215.8-221.7 at once, Breast Cancer
   Screening 150.0-152.3 against 145.1-153.4), whole patients level (20.3 / 36.3 / 390 ms).
+
+- **CQL asked through FHIR's Expression datatype** (2026-12-12; the fhir repository's
+  `docs/ecosystem-alignment-plan.md`, phase B). `expression.rkt` registers CQL's evaluator with the
+  foundation's seam (`fhir/expression`), which loads it by name: `text/cql-identifier` (a definition
+  by its name; a parameter's or a term's name reads as that too; a function's name is known and has
+  a value only when applied; `Lib.Name` a definition of another Library the holder lists),
+  `text/cql-expression` (CQL read IN the Library: `library-expression-compiler`, new in compile.rkt,
+  translates an expression in a library's context, made once a library), and FHIR R4's `text/cql`
+  (the definition of that name when there is one, else an expression). The Library is the
+  Expression's own `reference`, else the first the holder names; found in the Context's content
+  (`fhir/context`) by canonical, then by name; its includes the content's Libraries by name, then
+  the shipped ones; its value sets the content's, the packages', then `current-fallback-valuesets`.
+  A Held (the Library read, its resolver, value sets, expression compiler, and a linker per
+  evaluation parameters and time zone) is made once a preparing Context; one evaluation's Context
+  links the Library once over its subject's records (its memo), so the definitions an evaluation
+  asks share what they compute. No reading of a value as FHIR JSON yet (phase C: the CQL IG's
+  mapping to Parameters); `library-problems` translates a Library whole and answers its errors.
+  - **measure.rkt reads a population's criteria through the seam** (`group-populations/by` in
+    run.rkt: proportion scoring with the criteria asked of a callback; `truthy?` exported). What
+    found and read a Library there (`find-library`, `include-resolver`, `library-cql`,
+    `packages-valuesets`) is expression.rkt's now (`context-library`). A criteria that names no
+    language names a definition. Held: the 80 reports of the four eCQMs over their 76 patients
+    (a summary a measure, an individual report a patient) are byte-identical before and after
+    (scratch `mbench.rkt`, a digest of every report); fhir-server's measure server 60/65.
+  - **Measured**, the same 80 evaluations, least CPU of seven rounds, old and new alternated:
+    193-246 ms before, 138-153 ms after. The first cut was SLOWER (256-264 ms): a profile put 58%
+    in decoding each Library's base64 CQL, twice an include at every call. `library-source`
+    decodes once a resource (a weak table by the resource's identity), which is also what made it
+    faster than before.
+  - **Over other people's libraries** (fhir-examples' `ecosystem/`, seven published guides): 2,249
+    of 2,393 expressions prepared (every one of WHO's 1,844, 959 of them inline expressions read in
+    their libraries); 359 of the 363 Libraries that carry their CQL translate with no error. The
+    four are THIS translator's, and are the next work here (phase C): `context Immunization` (a
+    context the ModelInfo does not declare: two of WHO's measure libraries), and a
+    `Choice<CodeableConcept, Reference>` argument given to a function that takes a `Concept`
+    (`OMTKLogic.GetMedicationCode`; and a list of tuples to `CalculateMMEs`: two of CDC's).
+  - tests/expression-test.rkt (36 checks: the foundation finds this package by the language's
+    name; nothing of cql/expression is required by the test).

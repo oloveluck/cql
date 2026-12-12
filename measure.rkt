@@ -10,6 +10,9 @@
 ;;;   - value sets: the data source's ValueSets (expansion, else enumerated compose), then the
 ;;;     ValueSets of `current-sd-packages` (read once per package list), then `#:valuesets`
 ;;;   - each patient's data: the data source's resources of that patient, per type
+;;; A population's criteria is an Expression, asked through fhir/expression: the evaluation is a
+;;; Context (fhir/context) of the data source and the Measurement Period, one per patient, and how
+;;; a Library is found, read and linked is cql/expression's.
 ;;; A MeasureReport is `individual` for one subject, `summary` (population counts over every Patient
 ;;; in the source, and the proportion score) without one. Proportion scoring, patient-based (cql/run).
 ;;;
@@ -17,14 +20,12 @@
 ;;; uses the R4 OperationDefinition (it returns a MeasureReport, as CQF Measures does). The
 ;;; evaluation timezone is periodStart's offset, else `current-measure-offset` (minutes, default 0).
 
-(require racket/contract racket/list racket/string racket/match net/base64
-         fhir/operation fhir/data-source
-         (only-in fhir/registry registered-resources)
+(require racket/contract racket/list racket/string racket/match
+         fhir/operation fhir/data-source fhir/context fhir/expression
          (only-in fhir/release release-in-force release-name)
          (only-in fhir/r4/operations evaluate-measure-definition)
-         (only-in fhir/package read-package)
-         (only-in fhir/sd/sd-index sd-context)
          (only-in fhir/result/result ok? ok-value err-error)
+         (only-in "expression.rkt" context-library current-fallback-valuesets packages-valuesets)
          (only-in "parser/parse.rkt" parse-cql parse-cql-expr)
          (only-in "parser/ast.rkt" cql-library-defs cql-parameter? cql-parameter-name cql-parameter-type
                   interval-type named-type)
@@ -45,55 +46,10 @@
           [measure-report (-> hash? (listof hash?) string? string? (or/c string? #f) hash?)]
           [period-offset (-> string? (or/c exact-integer? #f))]
           ;; packages-valuesets : -> (url -> members|#f)   the ValueSets of the packages in context
-          ;; (sd-context), indexed once per package list
+          ;; (cql/expression's, where a Library's terminology is found)
           [packages-valuesets (-> procedure?)]))
 
 (define current-measure-offset (make-parameter 0))
-
-;; ---- libraries ------------------------------------------------------------------------------
-;; library-cql : Library jsexpr -> string|#f   its text/cql content
-(define (library-cql lib)
-  (for/or ([c (in-list (hash-ref lib 'content '()))])
-    (and (regexp-match? #rx"^text/cql" (hash-ref c 'contentType ""))
-         (hash-ref c 'data #f)
-         (bytes->string/utf-8 (base64-decode (string->bytes/utf-8 (hash-ref c 'data)))))))
-(define (parse-library lib)
-  (define src (library-cql lib))
-  (and src (let ([r (parse-cql src)])
-             (if (ok? r) (ok-value r)
-                 (operation-error "processing" "Library ~a: ~a" (hash-ref lib 'url (hash-ref lib 'id ""))
-                                  (cql-error-string (err-error r)))))))
-;; libraries : -> (listof Library jsexpr)   the data source's, then the registered ones (#lang cql modules)
-(define (libraries) (append ((data-source-all (current-data-source)) "Library") (registered-resources "Library")))
-;; find-library : canonical|name -> cql-library|#f   by url (|version ignored), else by name (also the
-;; canonical's last segment: CQL loaded locally for a published Measure)
-(define (find-library key)
-  (define k (car (string-split key "|")))
-  (define last-seg (last (string-split k "/")))
-  (define libs (libraries))
-  (define hit (or (findf (lambda (l) (equal? (hash-ref l 'url #f) k)) libs)
-                  (findf (lambda (l) (equal? (hash-ref l 'name #f) k)) libs)
-                  (findf (lambda (l) (equal? (hash-ref l 'name #f) last-seg)) libs)))
-  (and hit (parse-library hit)))
-;; include resolver: the Library named like the CQL library (version preferred); with none, a
-;; library the engine ships (FHIRHelpers for each FHIR version), as every other route finds it
-(define (include-resolver name version)
-  (define libs (filter (lambda (l) (equal? (hash-ref l 'name #f) (symbol->string name))) (libraries)))
-  (define hit (or (findf (lambda (l) (equal? (hash-ref l 'version #f) version)) libs) (and (pair? libs) (car libs))))
-  (or (and hit (parse-library hit)) (bundled-library name version)))
-
-
-;; ---- terminology ----------------------------------------------------------------------------
-;; the packages' ValueSets as a lookup, once per package list
-(define package-valuesets (make-hash))
-(define (packages-valuesets)
-  (define pkgs (sd-context))
-  (hash-ref! package-valuesets pkgs
-             (lambda ()
-               (valuesets->terminology
-                (append* (for/list ([p (in-list pkgs)])
-                           (define-values (_m rs _e) (read-package p #:select (lambda (f) (regexp-match? #rx"^ValueSet-" f))))
-                           (map cdr rs)))))))
 
 ;; ---- evaluation -----------------------------------------------------------------------------
 ;; measurement-period : periodStart periodEnd offset [#:date?] -> Interval<DateTime>|Interval<Date>
@@ -131,40 +87,52 @@
 (define (evaluate-measure measure start end #:subject [subject #f]
                           #:valuesets [extra-vs (lambda (u) #f)] #:offset [offset #f])
   (define ds (current-data-source))
-  (define lib-url (let ([l (hash-ref measure 'library '())]) (and (pair? l) (car l))))
-  (define lib (or (and lib-url (find-library lib-url))
-                  (operation-error "not-found" "Measure ~a: its Library ~a is not in the data source" (hash-ref measure 'id "") lib-url)))
-  (define source-vs (valuesets->terminology ((data-source-all ds) "ValueSet")))
-  (define pkg-vs (packages-valuesets))
-  (define (valuesets url) (or (source-vs url) (pkg-vs url) (extra-vs url)))
-  (define-values (mp-name mp-date?) (period-parameter lib))
-  (define mp (measurement-period start end offset #:date? mp-date?))
-  ;; include-resolver memoised for this evaluation, over which the data source does not change:
-  ;; without it every patient re-read every Library from the source, base64-decoded it and re-hashed
-  ;; its CQL, for every include
-  (define resolver (caching-resolver include-resolver))
-  ;; the library over each patient's data: what does not depend on the patient is worked out once
-  (define link (library-linker lib #:resolver resolver #:valuesets valuesets #:parameters (hash mp-name mp)
-                               #:offset offset))
-  (define (populations pid)
-    (define cache (make-hash))
-    (define (data type) (hash-ref! cache type (lambda () ((data-source-of-patient ds) type pid))))
-    (define rl (link data))
-    (with-handlers ([cql-error? (lambda (e) (operation-error "processing" "Patient/~a: ~a" pid (cql-error-string e)))])
-      (measure-group-populations measure rl)))
-  (define pids (if subject
-                   (list (regexp-replace #rx"^Patient/" subject ""))
-                   (for/list ([p (in-list ((data-source-all ds) "Patient"))]) (hash-ref p 'id))))
-  ;; a subject the data source does not hold is "no such patient", not a patient in no population
-  ;; (an individual report of zeros read as "evaluated: not in the initial population")
-  (when (and subject (not ((data-source-read ds) "Patient" (car pids))))
-    (operation-error "not-found" "$evaluate-measure: the subject Patient/~a is not in the data source" (car pids)))
-  (define groups (hash-ref measure 'group '()))
-  (define counts                                          ; one count hash per group
-    (for/fold ([acc (map (lambda (_g) (hash)) groups)]) ([pid (in-list pids)])
-      (for/list ([acc-g (in-list acc)] [pops (in-list (populations pid))])
-        (for/fold ([a acc-g]) ([(k v) (in-hash pops)]) (hash-update a k (lambda (n) (+ n v)) 0)))))
-  (measure-report measure counts start end subject))
+  (define id (hash-ref measure 'id ""))
+  (define library-urls (hash-ref measure 'library '()))
+  (define lib-url (and (pair? library-urls) (car library-urls)))
+  (define (not-read e) (operation-error "processing" "~a" (exn-message e)))
+  (parameterize ([current-evaluation-offset offset] [current-fallback-valuesets extra-vs])
+    (define lib (or (and lib-url (with-handlers ([exn:fail:expression? not-read])
+                                   (context-library (make-context #:data ds) lib-url)))
+                    (operation-error "not-found" "Measure ~a: its Library ~a is not in the data source" id lib-url)))
+    (define-values (mp-name mp-date?) (period-parameter lib))
+    (define mp (measurement-period start end offset #:date? mp-date?))
+    ;; the evaluation: this data, the Measurement Period. Each patient is one Context of it, so what
+    ;; depends on neither the patient nor the population (the Library read and translated, its
+    ;; includes, the value sets) is worked out once, and one patient's populations share what the
+    ;; definitions they name compute.
+    (define evaluation (make-context #:data ds #:parameters (hash mp-name mp)))
+    (define sc (scope library-urls #f))
+    (define ready (make-hasheq))                          ; a criteria -> its Prepared
+    (define (prepared-of criteria)
+      (hash-ref! ready criteria
+                 (lambda ()
+                   (with-handlers ([exn:fail:expression?
+                                    (lambda (e) (operation-error "processing" "Measure ~a: ~a" id (exn-message e)))])
+                     (prepare-expression (criteria-expression criteria) sc evaluation)))))
+    (define groups (hash-ref measure 'group '()))
+    (define (populations pid)
+      (define ctx (context-with evaluation #:subject (string-append "Patient/" pid)))
+      (with-handlers ([cql-error? (lambda (e) (operation-error "processing" "Patient/~a: ~a" pid (cql-error-string e)))])
+        (for/list ([g (in-list groups)])
+          (group-populations/by g (lambda (criteria) (expression-true? (prepared-of criteria) ctx))))))
+    (define pids (if subject
+                     (list (regexp-replace #rx"^Patient/" subject ""))
+                     (for/list ([p (in-list ((data-source-all ds) "Patient"))]) (hash-ref p 'id))))
+    ;; a subject the data source does not hold is "no such patient", not a patient in no population
+    ;; (an individual report of zeros read as "evaluated: not in the initial population")
+    (when (and subject (not ((data-source-read ds) "Patient" (car pids))))
+      (operation-error "not-found" "$evaluate-measure: the subject Patient/~a is not in the data source" (car pids)))
+    (define counts                                        ; one count hash per group
+      (for/fold ([acc (map (lambda (_g) (hash)) groups)]) ([pid (in-list pids)])
+        (for/list ([acc-g (in-list acc)] [pops (in-list (populations pid))])
+          (for/fold ([a acc-g]) ([(k v) (in-hash pops)]) (hash-update a k (lambda (n) (+ n v)) 0)))))
+    (measure-report measure counts start end subject)))
+
+;; criteria-expression : Measure.group.population.criteria -> Expression   a criteria that names no
+;; language names a definition (measures written before the language was required do)
+(define (criteria-expression criteria)
+  (if (hash-has-key? criteria 'language) criteria (hash-set criteria 'language "text/cql-identifier")))
 
 ;; measure-report : Measure (listof counts) periodStart periodEnd subject|#f -> MeasureReport jsexpr
 ;; a report group per Measure.group (its id and code carried over), populations in canonical order,

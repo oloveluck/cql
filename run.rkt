@@ -90,6 +90,11 @@
   [valuesets->terminology (-> (listof (or/c hash? list?)) procedure?)]
   [measure-populations  (-> hash? rlib? (hash/c string? exact-nonnegative-integer?))]
   [measure-group-populations (-> hash? rlib? (listof (hash/c string? exact-nonnegative-integer?)))]
+  ;; group-populations/by : a Measure.group and whether a population's criteria (its Expression)
+  ;; holds for the subject -> the subject's populations (proportion scoring)
+  [group-populations/by (-> hash? (-> hash? any/c) (hash/c string? exact-nonnegative-integer?))]
+  ;; truthy? : a population definition's value -> is the subject in it (true, or a list of something)
+  [truthy? (-> any/c boolean?)]
   [read-json-files      (-> path-string? (listof hash?))]
   ;; bundled-library : name version|#f -> cql-library|#f   a library the engine ships (libraries/:
   ;; <name>-<version>.cql when that version is there, else <name>.cql), as the engine's build parsed
@@ -531,11 +536,17 @@
 ;; scoring (patient-based): IP; denominator ⊆ IP; exclusion ⊆ denominator; numerator ⊆ denominator
 ;; minus exclusions; exception ⊆ denominator minus exclusions and numerator
 (define (group-populations g rl)
+  (group-populations/by g (lambda (criteria) (truthy? (rlib-value rl (hash-ref criteria 'expression))))))
+
+;; group-populations/by : Measure.group (Expression -> Any) -> (hash code -> 0|1)   the same, a
+;; population's criteria asked of whoever evaluates it (fhir/expression, for a Measure evaluated as
+;; an operation)
+(define (group-populations/by g criteria-holds?)
   (define crit
     (for/hash ([p (in-list (hash-ref g 'population '()))])
       (values (hash-ref (car (hash-ref (hash-ref p 'code) 'coding)) 'code)
-              (hash-ref (hash-ref p 'criteria) 'expression))))
-  (define (holds? code) (let ([e (hash-ref crit code #f)]) (and e (truthy? (rlib-value rl e)))))
+              (hash-ref p 'criteria))))
+  (define (holds? code) (let ([e (hash-ref crit code #f)]) (and e (criteria-holds? e) #t)))
   (define ip (holds? "initial-population"))
   (define den (and ip (if (hash-has-key? crit "denominator") (holds? "denominator") #t)))
   (define excl (and den (holds? "denominator-exclusion")))
