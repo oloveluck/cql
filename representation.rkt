@@ -34,6 +34,10 @@
 ;;;   scalar-element : string | #f        the element through which a class may be written as a bare
 ;;;                                       scalar (FHIR's primitives: a JSON string is a FHIR.string's
 ;;;                                       `value`); #f: classes are always objects
+;;;   scalar-sibling : string | #f        the prefix of the key BESIDE such a scalar under which the
+;;;                                       record writes the class's other elements (FHIR: `_`, so
+;;;                                       `_birthDate` holds birthDate's id and extensions); #f: a
+;;;                                       scalar has nothing beside it
 ;;;;   reference      : 'typed | 'key      how a value names another record: 'typed — an object whose
 ;;;                                       `reference` is "Type/id" (any prefix) or a string of that
 ;;;                                       form; 'key — the value (or its `id`) is the other record's key
@@ -84,6 +88,7 @@
 
   [node-property-all (-> model-node? string? any/c)]
   [node-is?       (-> model-node? string? boolean?)]
+  [class-is?      (-> string? string? boolean?)]
   [node-codes     (-> any/c (listof cql-code?))]
   [qualified-type (-> model? string? string?)]
   [model-type-name? (-> string? boolean?)]
@@ -97,10 +102,10 @@
   [json-path-reader (-> model? string? (listof string?) (or/c procedure? #f))]))
 
 (struct representation (type-key choice scalar-element reference shapes choice-suffixes
-                        type-prefix element-keys code-system-prefix profiles) #:transparent)
+                        type-prefix element-keys code-system-prefix profiles scalar-sibling) #:transparent)
 (struct shapes (interval-low interval-high concept-codes concept-display quantity-units) #:transparent)
 (define cql-shapes (shapes 'low 'high 'codes 'display '(unit)))
-(define default-representation (representation #f 'plain #f 'key cql-shapes (hash) #f (hash) #f '()))
+(define default-representation (representation #f 'plain #f 'key cql-shapes (hash) #f (hash) #f '() #f))
 
 ;; settings->representation : (listof (cons key value)) -> Representation   the declaration as data
 ;; (a model directory's `<model>.representation.rktd`): type-key, choice, scalar-element, reference,
@@ -118,7 +123,8 @@
                   (get 'type-prefix #f)
                   (for/hash ([e (in-list (get 'element-keys '()))]) (values (car e) (map string->symbol (cdr e))))
                   (get 'code-system-prefix #f)
-                  (get 'profiles '())))
+                  (get 'profiles '())
+                  (get 'scalar-sibling #f)))
 ;; settings-ctype : datum -> CType   "DateTime" | (interval "DateTime") | (list "String") in a settings file
 (define (settings-ctype d)
   (match d
@@ -235,7 +241,11 @@
                         c
                         (let ([c (make-class-reader m type name)]) (set! last c) c))))
         (define j (model-node-data n))
-        (if (hash? j) ((force-reader (class-reader-object c)) j) ((force-reader (class-reader-scalar c)) j)))))
+        (cond [(hash? j) ((force-reader (class-reader-object c)) j)]
+              [(class-reader-scalar? c) ((force-reader (class-reader-scalar c)) j)]
+              ;; an element other than the scalar's own, of a class written as a scalar: what the
+              ;; record wrote beside it, if anything
+              [else (let ([s (sibling-of n)]) (if s ((force-reader (class-reader-object c)) s) cql-null))]))))
 (define (getenv-off? name)
   (let ([v (getenv "CQL_EXPERIMENT_OFF")]) (and v (member name (string-split v ",")) #t)))
 
@@ -243,7 +253,7 @@
 ;; the class written as an object, and from one written as a scalar; each a promise of (json ->
 ;; CqlValue), made when first needed (asking the model for the element raises for an element the
 ;; model maps, and only when an object is read, as read-property does)
-(struct class-reader (model type object scalar))
+(struct class-reader (model type object scalar scalar?))   ; scalar? : the element is the scalar's own
 (define (force-reader p) (force p))
 (define (make-class-reader m type name)
   (define r (model-representation m))
@@ -252,7 +262,8 @@
                 (delay (if (equal? name (representation-scalar-element r))
                            (let ([st (model-element-type m type (representation-scalar-element r))])
                              (system-reader (if (string? st) st "String") r))
-                           (lambda (j) cql-null)))))
+                           (lambda (j) cql-null)))
+                (equal? name (representation-scalar-element r))))
 
 ;; element-reader : model rep element CType|#f -> (json-object -> CqlValue)   read-property's cases,
 ;; decided once for the element's type
@@ -266,27 +277,63 @@
     [(? choice-ctype?)
      (cond
        [(eq? (representation-choice r) 'suffixed)
+        ;; an Alternative is (vector key wrapper sibling-key|#f)
         (define alternatives (for*/list ([c (in-list (choice-members t))] [k (in-list (choice-keys r name c))])
-                               (cons k (wrapper m r c))))
+                               (vector k (wrapper m r c) (sibling-key m r c k))))
         (lambda (j) (or (for/or ([a (in-list alternatives)])
-                          (define v (hash-ref j (car a) #f))
-                          (and v ((cdr a) v)))
+                          (define v (hash-ref j (vector-ref a 0) #f))
+                          (and v (beside ((vector-ref a 1) v) j (vector-ref a 2))))
                         cql-null))]
        [else (lambda (j) (let ([v (hash-ref j (key j) #f)]) (if v (wrap m r (plain-member m r t v) v) cql-null)))])]
     [(? list-ctype?)
      (define w (wrapper m r (ctype-element t)))
+     (define sib (sibling-key m r (ctype-element t) key0))
      (lambda (j) (let ([v (hash-ref j (key j) #f)])
-                   (cond [(list? v) (for/list ([x (in-list v)]) (w x))]
+                   (cond [(list? v) (beside-each (for/list ([x (in-list v)]) (w x)) j sib)]
                          [v (list (w v))]
                          [else '()])))]
     [_ (define w (wrapper m r t))
+       (define sib (sibling-key m r t key0))
        (if (null? declared)
-           (lambda (j) (let ([v (hash-ref j key0 #f)]) (if v (w v) cql-null)))
+           (lambda (j) (let ([v (hash-ref j key0 #f)]) (if v (beside (w v) j sib) cql-null)))
            (lambda (j) (let* ([k (key j)] [v (hash-ref j k #f)])
                          (cond [(and (pair? v) (memq k declared)) (w (car v))]
                                [(and (null? v) (memq k declared)) cql-null]
                                [v (w v)]
                                [else cql-null]))))]))
+
+;; ---- what a record writes beside a scalar -------------------------------------------------------
+;; A class written as a bare scalar (a FHIR primitive: `"birthDate": "1974-12-25"`) has nowhere to
+;; hold its other elements, so a representation may write them in a SIBLING of the scalar's key
+;; (`scalar-sibling`: FHIR's `_birthDate`, an object holding `id` and `extension`; for a list, a
+;; list beside the list, a null where an item has none). The scalar's node is what it was (its data
+;; the scalar, equal to any node of the same scalar); the sibling is kept beside it, by the node's
+;; identity, and read when an element other than the scalar's own is asked of the node.
+(define siblings (make-weak-hasheq))
+;; sibling-of : model-node -> json-object|#f
+(define (sibling-of n) (hash-ref siblings n #f))
+;; sibling-key : model rep CType key -> symbol|#f   the key beside `key` for an element of a class
+;; that may be written as a scalar (it has the scalar element), under a representation that has
+;; siblings; #f for any other element (nothing more is asked of the record then)
+(define (sibling-key m r t key)
+  (define prefix (representation-scalar-sibling r))
+  (define scalar (representation-scalar-element r))
+  (and prefix scalar (string? t) (model-type-name? t) (model-element-type m t scalar)
+       (string->symbol (string-append prefix (symbol->string key)))))
+;; beside : CqlValue json-object symbol|#f -> CqlValue   the value, its sibling remembered when the
+;; record writes one
+(define (beside v j sib)
+  (when (and sib (model-node? v))
+    (define s (hash-ref j sib #f))
+    (when (hash? s) (hash-set! siblings v s)))
+  v)
+;; beside-each : (listof CqlValue) json-object symbol|#f -> (listof CqlValue)   item by item
+(define (beside-each vs j sib)
+  (define ss (and sib (hash-ref j sib #f)))
+  (when (list? ss)
+    (for ([v (in-list vs)] [s (in-list ss)])
+      (when (and (hash? s) (model-node? v)) (hash-set! siblings v s))))
+  vs)
 
 ;; wrapper : model rep CType -> (json -> CqlValue)   wrap for one declared type, what depends only on
 ;; the type (a model class or a System type: a regular expression over its name) decided once; a
@@ -327,8 +374,11 @@
   (define j (model-node-data n))
   (define type (model-node-type n))
   (cond
-    [(not (hash? j))                                   ; a class written as a scalar: only its scalar element
-     (if (equal? name (representation-scalar-element r)) (scalar-value m type j) cql-null)]
+    [(not (hash? j))                                   ; a class written as a scalar: its scalar element,
+     (cond [(equal? name (representation-scalar-element r)) (scalar-value m type j)]
+           ;; and what the record wrote beside the scalar (FHIR's `_name`), read as the class's object
+           [(sibling-of n) => (lambda (s) (read-property (model-node m type s) name element))]
+           [else cql-null])]
     [else
      (define t (element m type name))
      (define key (element-key r j name))
@@ -338,14 +388,14 @@
         (if (eq? (representation-choice r) 'suffixed)
             (or (for*/or ([c (in-list (choice-members t))] [k (in-list (choice-keys r name c))])
                   (define v (hash-ref j k #f))
-                  (and v (wrap m r c v)))
+                  (and v (beside (wrap m r c v) j (sibling-key m r c k))))
                 cql-null)
             (let ([v (hash-ref j key #f)])
               (if v (wrap m r (plain-member m r t v) v) cql-null)))]
        [(? list-ctype?)
         (define el (ctype-element t))
         (define v (hash-ref j key #f))
-        (cond [(list? v) (for/list ([x (in-list v)]) (wrap m r el x))]
+        (cond [(list? v) (beside-each (for/list ([x (in-list v)]) (wrap m r el x)) j (sibling-key m r el key))]
               [v (list (wrap m r el v))]
               [else '()])]
        ;; a single-valued element the representation declares under a list key is its first item
@@ -353,7 +403,7 @@
        [_ (let ([v (hash-ref j key #f)])
             (cond [(and (pair? v) (declared-key? r name key)) (wrap m r t (car v))]
                   [(and (null? v) (declared-key? r name key)) cql-null]
-                  [v (wrap m r t v)]
+                  [v (beside (wrap m r t v) j (sibling-key m r t key))]
                   [else cql-null]))])]))
 ;; declared-key? : rep element key -> boolean   the record writes the element under a key the
 ;; representation declares for it
@@ -539,6 +589,12 @@
   (define m (model-node-model n))
   (model-subtype? m (model-node-type n) (qualified-type m qn)))
 
+;; class-is? : class-name type-name -> boolean   an instance a selector built, known by its class
+;; (`{url}canonical`), is of the type or of one built on it; a class of no model at hand is not
+(define (class-is? class qn)
+  (define m (match (regexp-match #rx"^{([^}]*)}" class) [(list _ url) (find-model-by-url url)] [_ #f]))
+  (and m (model-subtype? m (qualified-type m class) (qualified-type m qn))))
+
 ;; ---- codes --------------------------------------------------------------------------------------
 ;; code-class? : model type -> boolean   converts implicitly to System.Code
 (define (code-class? m type) (let ([c (model-conversion m type)]) (and c (equal? (car c) "Code"))))
@@ -645,7 +701,7 @@
   (check-true (node-is? visit "{http://example.org/clinic}Visit"))
   ;; FHIR, through the same machinery: its representation is the declaration beside its model
   (define fhir (find-model "FHIR" "4.0.1"))
-  (check-equal? (model-representation fhir) (representation 'resourceType 'suffixed "value" 'typed cql-shapes (hash) #f (hash) #f '()))
+  (check-equal? (model-representation fhir) (representation 'resourceType 'suffixed "value" 'typed cql-shapes (hash) #f (hash) #f '() "_"))
   (define obs (record->node fhir (hasheq 'resourceType "Observation" 'status "final"
                                          'code (hasheq 'coding (list (hasheq 'system "http://loinc.org" 'code "1-1")))
                                          'valueQuantity (hasheq 'value 7.5 'unit "%")

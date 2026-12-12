@@ -35,7 +35,8 @@
          (only-in "parser/parse.rkt" parse-cql parse-cql-expr)
          (only-in "parser/ast.rkt" cql-library-id cql-library-version cql-library-defs cql-using?
                   cql-using-model cql-using-version cql-def? cql-def-name)
-         (only-in "compile.rkt" compile-library compile-library/diagnostics compile-expr current-library-resolver)
+         (only-in "compile.rkt" compile-library compile-library/diagnostics compile-expr current-library-resolver
+                  library-signature)
          (only-in "elm/ast.rkt" elm-library-statements elm-def? elm-def-name elm-def-expression elm-retrieve? elm-retrieve-data-type elm-retrieve-codes elm-retrieve-code-property
                   elm-expression-ref? elm-expression-ref-name elm-expression-ref-library elm-term-ref? elm-term-ref-name)
          (only-in "interp.rkt" eval-elm make-ienv rlib-value rlib-eval)
@@ -44,7 +45,8 @@
          (only-in "model/structure-definitions.rkt" structure-definitions->model logical-model?)
          (only-in "elm/ast.rkt" elm-library-usings elm-using-local-id elm-using-version elm-using-uri)
          (only-in "elm/json.rkt" elm->jsexpr)
-         (only-in "requirements.rkt" library-requirements)
+         (only-in "requirements.rkt" library-terminology)
+         (only-in "library.rkt" computable-library)
          (only-in "representation.rkt" record-type-name)
          (only-in "measure.rkt" packages-valuesets)
          (only-in "value.rkt" cql-code? cql-code-code cql-code-system cql-concept? cql-concept-codes cql-null? cql-null-list? model-node? model-node-data model-node-model cql-tuple? cql-tuple-fields render
@@ -222,11 +224,12 @@
   (line-matching text (pregexp (string-append "^\\s*(?:public\\s+|private\\s+)?define\\s+(?:fluent\\s+)?(?:function\\s+)?(?:\""
                                               (regexp-quote name) "\"|" (regexp-quote name) "\\b)"))))
 
-;; library-resource : workspace library text path elm|#f -> Library   the library as a FHIR resource:
-;; its source, and — when it translates — what it depends on and the data it retrieves
-;; (requirements.rkt: `relatedArtifact` depends-on, `dataRequirement`), as CRMI's computable library
-;; states them and its dependency tracing reads them
-(define (library-resource ws lib text path [elm #f])
+;; library-resource : workspace library text path elm|#f resolver -> Library   the library as a FHIR
+;; resource: its source, and — when it translates — the library as a MODULE (cql/library
+;; `computable-library`): its ELM beside the CQL, its parameters (what it takes and answers), what
+;; it depends on and the data it retrieves, as the CQL IG's and CRMI's Library profiles state them
+;; and CRMI's dependency tracing reads them
+(define (library-resource ws lib text path [elm #f] [resolver (lambda (name version) #f)])
   (define name (format "~a" (cql-library-id lib)))
   (define version (cql-library-version lib))
   (define base (hasheq 'resourceType "Library" 'id (regexp-replace* #rx"[^A-Za-z0-9.-]" name "-")
@@ -234,11 +237,13 @@
                        'name name 'status "active"
                        'type (hasheq 'coding (list (hasheq 'system "http://terminology.hl7.org/CodeSystem/library-type" 'code "logic-library")))
                        'content (list (hasheq 'contentType "text/cql" 'data (bytes->string/utf-8 (base64-encode (string->bytes/utf-8 text) #""))))))
-  (define-values (related data)
-    (if elm (library-requirements (elm->jsexpr elm) (included-canonical ws elm)) (values '() '())))
-  (for/fold ([r (if version (hash-set base 'version version) base)])
-            ([kv (in-list (list (cons 'relatedArtifact related) (cons 'dataRequirement data)))] #:when (pair? (cdr kv)))
-    (hash-set r (car kv) (cdr kv))))
+  (define stated (if version (hash-set base 'version version) base))
+  (if elm
+      (computable-library stated elm (library-signature elm) (included-canonical ws elm)
+                          #:included (lambda (name version)
+                                       (define included (resolver (string->symbol name) version))
+                                       (and included (library-terminology included))))
+      stated))
 
 ;; included-canonical : workspace elm -> (name version|#f -> canonical)   where an included library
 ;; lives: a workspace file's is the workspace's (`<canonical>/Library/<name>`); one the data holds,
@@ -281,7 +286,7 @@
              (list (diagnostic 'cql 'compile 'error (format "the library ~a is also declared in ~a: an include could mean either" name (path-string first))
                                (loc (path-string (car f)) (line-matching text #px"^\\s*library\\b") 1 #f #f)))
              '()))
-       (values (if (and name (not first)) (cons (library-resource ws lib (cdr f) (car f) (and (null? errors) elm)) rs) rs)
+       (values (if (and name (not first)) (cons (library-resource ws lib (cdr f) (car f) (and (null? errors) elm) resolver) rs) rs)
                (append ds twice (version-diagnostics ws lib text (car f)) (map (lambda (e) (->diagnostic e (car f) text)) errors)
                        warnings))])))
 

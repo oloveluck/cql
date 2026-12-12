@@ -276,8 +276,11 @@
      (define vs (expr->jsexpr (elm-in-valueset-valueset e)))
      (define h (hasheq 'type (elm-in-valueset-kind e)
                        (if (regexp-match? #rx"^Any" (elm-in-valueset-kind e)) 'codes 'code) (expr->jsexpr (elm-in-valueset-code e))
-                       'valueset vs))
-     (if (elm-in-valueset-as-expression? e) (hash-set h 'valuesetExpression vs) h)]
+                       ;; (the ELM schema: InValueSet's is `valueset`, InCodeSystem's `codesystem`)
+                       (if (regexp-match? #rx"CodeSystem$" (elm-in-valueset-kind e)) 'codesystem 'valueset) vs))
+     (if (elm-in-valueset-as-expression? e)
+         (hash-set h (if (regexp-match? #rx"CodeSystem$" (elm-in-valueset-kind e)) 'codesystemExpression 'valuesetExpression) vs)
+         h)]
     [(elm-minmax? e)
      (hasheq 'type (if (eq? (elm-minmax-which e) 'min) "MinValue" "MaxValue") 'valueType (elm-minmax-value-type e))]
     [(elm-precision-op? e)

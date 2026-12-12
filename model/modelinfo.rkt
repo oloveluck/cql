@@ -336,12 +336,27 @@
       (for/or ([r (in-list (model-required-models m))]) (model-own-conversion r t))))
 
 ;; model-context : model name -> ContextInfo|#f   declared, else inherited; a ModelInfo older than
-;; contextInfo (QDM 5.3) has a Patient context all the same: its patient class, keyed by `id`
+;; contextInfo (QDM 5.3) has a Patient context all the same: its patient class, keyed by `id`; and a
+;; name that is no declared context but IS a class of the model is the context of that class, keyed
+;; by its `id` element when it has one (`context Immunization`: the reference translator's rule, and
+;; what measures over events are written with)
 (define (model-context m name)
-  (or (hash-ref (model-contexts m) name #f)
-      (for/or ([r (in-list (model-required-models m))]) (model-context r name))
+  (or (declared-context m name)
       (and (equal? name "Patient") (model-patient-class m) (zero? (hash-count (model-contexts m)))
-           (context-info "Patient" "id" (model-birth-date-path m) (model-patient-class m)))))
+           (context-info "Patient" "id" (model-birth-date-path m) (model-patient-class m)))
+      (class-context m name)))
+(define (declared-context m name)
+  (or (hash-ref (model-contexts m) name #f)
+      (for/or ([r (in-list (model-required-models m))]) (declared-context r name))))
+;; class-context : model name -> ContextInfo|#f   the context a class's own name stands for
+(define class-contexts (make-weak-hasheq))   ; model -> name -> ContextInfo|#f
+(define (class-context m name)
+  (define memo (hash-ref! class-contexts m make-hash))
+  (hash-ref! memo name
+             (lambda ()
+               (define qualified (string-append (model-name m) "." name))
+               (and (model-class m qualified)
+                    (context-info name (and (model-element-type m qualified "id") "id") #f qualified)))))
 (define (model-context-type m name) (let ([c (model-context m name)]) (and c (context-info-type c))))
 
 ;; model-relationships : model type-name context -> (listof dotted-path)   the paths by which an
@@ -451,7 +466,7 @@
   (define ext (form->model '(model "Ext" "http://example.org/ext" "1.0" (required ("FHIR" "4.0.1")) (patient "FHIR.Patient" "birthDate.value")
                                    (types (type "Ext.Visit" "FHIR.Encounter" #f "Visit" "type" #t (("note" "System.String" "%parent.text")) () ()))
                                    (conversions) (contexts))))
-  (check-equal? (model-representation-settings m) '((type-key . resourceType) (choice . suffixed) (scalar-element . "value") (reference . typed)))
+  (check-equal? (model-representation-settings m) '((type-key . resourceType) (choice . suffixed) (scalar-element . "value") (reference . typed) (scalar-sibling . "_")))
   (check-equal? (model-element-type ext "Ext.Visit" "status") "FHIR.EncounterStatus")     ; inherited from FHIR
   (check-equal? (model-element-target ext "Ext.Visit" "note") "%parent.text")
   (check-true (model-subtype? ext "Ext.Visit" "FHIR.Resource"))

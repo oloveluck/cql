@@ -14,26 +14,67 @@
 ;;;
 ;;; Pure over the ELM as JSON (cql/elm/json), so it reads a translation from anywhere.
 
-(require racket/contract racket/list racket/match racket/string json)
+(require racket/contract racket/list racket/match racket/string json
+         (only-in fhir/release release-in-force release-name)
+         (only-in "parser/ast.rkt" cql-library-defs cql-include? cql-include-lib cql-include-version cql-include-alias
+                  cql-codesystem? cql-codesystem-name cql-codesystem-id cql-codesystem-version
+                  cql-valueset? cql-valueset-name cql-valueset-id cql-valueset-version
+                  cql-code-def? cql-code-def-name cql-code-def-id cql-code-def-system cql-code-def-display
+                  cql-ref cql-property))
 
 (provide
  (contract-out
   ;; library-requirements : elm-json (name version|#f -> canonical|#f) -> (values related data)
   ;; `library-canonical` gives an included library's canonical (#f: not listed)
-  [library-requirements (-> hash? (-> string? (or/c string? #f) (or/c string? #f))
-                            (values (listof hash?) (listof hash?)))]))
+  ;; `included` gives an included library's terminology (its ELM, or `library-terminology` of its
+  ;; source: only the terminology sections are read), so a retrieve filtered by a code or value
+  ;; set that an included library declares states its filter (#f: not at hand, no filter stated)
+  [library-requirements (->* (hash? (-> string? (or/c string? #f) (or/c string? #f)))
+                             ((-> string? (or/c string? #f) (or/c hash? #f)))
+                             (values (listof hash?) (listof hash?)))]
+  ;; library-terminology : cql-library -> elm-json   the terminology sections of a library's ELM
+  ;; (includes, codeSystems, valueSets, codes), read from its source with nothing translated
+  [library-terminology (-> any/c hash?)]
+  ;; library-parameters : Signature -> (listof ParameterDefinition)   what the library takes and
+  ;; answers, as a FHIR Library states it (the Signature is cql/compile's `library-signature`)
+  [library-parameters (-> list? (listof hash?))]
+  ;; parameter-type : CType -> (values type-code many?)   the FHIR type a CQL type is stated as
+  [parameter-type (-> any/c (values string? boolean?))]))
 
 ;; defs : elm-library-json key -> (listof jsexpr)   a section's definitions (`includes`, `valueSets`, …)
 (define (defs lib key) (let ([section (hash-ref lib key #f)]) (if (hash? section) (hash-ref section 'def '()) '())))
 ;; versioned : url version|#f -> canonical   `url|version` when there is a version
 (define (versioned url version) (if (and (string? version) (not (string=? version ""))) (string-append url "|" version) url))
 
-(define (library-requirements elm library-canonical)
+(define (library-requirements elm library-canonical [included (lambda (path version) #f)])
   (define lib (hash-ref elm 'library elm))
   (define code-systems (defs lib 'codeSystems))
   (define value-sets (defs lib 'valueSets))
-  (define codes (defs lib 'codes))
   (define (named ds name) (findf (lambda (d) (equal? (hash-ref d 'name #f) name)) ds))
+  ;; home : library-json alias|#f -> library-json|#f   the library a reference is into: this one,
+  ;; or the one it includes under that alias
+  (define (home in alias)
+    (cond [(not alias) in]
+          [else (define i (findf (lambda (i) (equal? (hash-ref i 'localIdentifier (hash-ref i 'path #f)) alias)) (defs in 'includes)))
+                (define other (and i (included (hash-ref i 'path "") (hash-ref i 'version #f))))
+                (and other (hash-ref other 'library other))]))
+  ;; value-set : reference -> canonical|#f ; coding : reference -> (hasheq code [system] [display])|#f
+  ;; what a ValueSetRef or a CodeRef names, in the library it is declared in
+  (define (value-set ref)
+    (define in (home lib (hash-ref ref 'libraryName #f)))
+    (define vs (and in (named (defs in 'valueSets) (hash-ref ref 'name #f))))
+    (and vs (string? (hash-ref vs 'id #f)) (versioned (hash-ref vs 'id) (hash-ref vs 'version #f))))
+  (define (coding ref)
+    (define in (home lib (hash-ref ref 'libraryName #f)))
+    (define c (and in (named (defs in 'codes) (hash-ref ref 'name #f))))
+    (define system-ref (and c (hash-ref c 'codeSystem #f)))
+    (define system-home (and system-ref (home in (hash-ref system-ref 'libraryName #f))))
+    (define system (and system-home (named (defs system-home 'codeSystems) (hash-ref system-ref 'name #f))))
+    (and c (for/fold ([h (hasheq 'code (hash-ref c 'id ""))])
+                     ([kv (in-list (list (cons 'system (and system (hash-ref system 'id #f)))
+                                         (cons 'display (hash-ref c 'display #f))))]
+                      #:when (string? (cdr kv)))
+             (hash-set h (car kv) (cdr kv)))))
   (define (depends-on display resource) (hasheq 'type "depends-on" 'display display 'resource resource))
   (define related
     (append
@@ -44,25 +85,18 @@
        (depends-on (format "Code system ~a" (hash-ref cs 'name "")) (versioned (hash-ref cs 'id) (hash-ref cs 'version #f))))
      (for/list ([vs (in-list value-sets)] #:when (string? (hash-ref vs 'id #f)))
        (depends-on (format "Value set ~a" (hash-ref vs 'name "")) (versioned (hash-ref vs 'id) (hash-ref vs 'version #f))))))
-  ;; coding : code-name -> (hasheq code [system]) | #f   the code a CodeRef names, with its code
-  ;; system's url when the library declares one
-  (define (coding name)
-    (define c (named codes name))
-    (define system (and c (named code-systems (hash-ref (hash-ref c 'codeSystem (hasheq)) 'name #f))))
-    (define url (and system (hash-ref system 'id #f)))
-    (and c (let ([h (hasheq 'code (hash-ref c 'id ""))]) (if url (hash-set h 'system url) h))))
   ;; code-filter : Retrieve -> (listof codeFilter)   by value set, or by the code a CodeRef names
   ;; (alone, or as the list a retrieve by one code is written with); none without a code path
   (define (code-filter r)
     (define path (hash-ref r 'codeProperty #f))
     (define by
       (match (hash-ref r 'codes #f)
-        [(hash-table ('type "ValueSetRef") ('name name) _ ...)
-         (define vs (named value-sets name))
-         (and vs (hasheq 'valueSet (versioned (hash-ref vs 'id "") (hash-ref vs 'version #f))))]
-        [(or (hash-table ('type "CodeRef") ('name name) _ ...)
-             (hash-table ('type "ToList") ('operand (hash-table ('type "CodeRef") ('name name) _ ...)) _ ...))
-         (define c (coding name))
+        [(and ref (hash-table ('type "ValueSetRef") _ ...))
+         (define vs (value-set ref))
+         (and vs (hasheq 'valueSet vs))]
+        [(or (and ref (hash-table ('type "CodeRef") _ ...))
+             (hash-table ('type "ToList") ('operand (and ref (hash-table ('type "CodeRef") _ ...))) _ ...))
+         (define c (coding ref))
          (and c (hasheq 'code (list c)))]
         [_ #f]))
     (if (and path by) (list (hash-set by 'path path)) '()))
@@ -74,6 +108,75 @@
                #:when (pair? (cdr kv)))
       (hash-set dr (car kv) (cdr kv))))
   (values related (remove-duplicates (map requirement (retrieves lib)))))
+
+;; library-terminology : cql-library -> elm-json   see the contract
+(define (library-terminology ast)
+  (define ds (cql-library-defs ast))
+  (define (name s) (if (symbol? s) (symbol->string s) (format "~a" s)))
+  (define (reference r)
+    (match r
+      [(cql-ref n) (hasheq 'name (name n))]
+      [(cql-property (cql-ref l) n) (hasheq 'name (name n) 'libraryName (name l))]
+      [_ (hasheq)]))
+  (define (stated h) (for/hasheq ([(k v) (in-hash h)] #:when v) (values k v)))
+  (define (section pred make) (hasheq 'def (for/list ([d (in-list ds)] #:when (pred d)) (stated (make d)))))
+  (hasheq 'library
+          (hasheq 'includes (section cql-include?
+                                     (lambda (d) (hasheq 'localIdentifier (name (or (cql-include-alias d) (cql-include-lib d)))
+                                                         'path (name (cql-include-lib d)) 'version (cql-include-version d))))
+                  'codeSystems (section cql-codesystem?
+                                        (lambda (d) (hasheq 'name (name (cql-codesystem-name d)) 'id (cql-codesystem-id d)
+                                                            'version (cql-codesystem-version d))))
+                  'valueSets (section cql-valueset?
+                                      (lambda (d) (hasheq 'name (name (cql-valueset-name d)) 'id (cql-valueset-id d)
+                                                          'version (cql-valueset-version d))))
+                  'codes (section cql-code-def?
+                                  (lambda (d) (hasheq 'name (name (cql-code-def-name d)) 'id (cql-code-def-id d)
+                                                      'display (cql-code-def-display d)
+                                                      'codeSystem (reference (cql-code-def-system d))))))))
+
+;; ---- parameters ---------------------------------------------------------------------------------
+;; A Library's `parameter` list is its interface: each CQL parameter as `in`, each definition as
+;; `out` (a `context X` is the definition X), with the FHIR type its CQL type is stated as. The
+;; rule is the one the published libraries were written by (the CQF tooling's): private
+;; definitions and functions are not listed; a list is `max` "*" of its element's type; every
+;; entry is `min` 0.
+(define (library-parameters signature)
+  (for/list ([e (in-list signature)] #:unless (eq? (fourth e) 'private))
+    (define-values (type many?) (parameter-type (third e)))
+    (hasheq 'name (second e) 'use (if (eq? (first e) 'in) "in" "out") 'min 0 'max (if many? "*" "1") 'type type)))
+
+;; system-types : a System type's FHIR type code
+(define system-types
+  (hash "Boolean" "boolean" "Integer" "integer" "Long" "integer64" "Decimal" "decimal" "String" "string"
+        "Date" "date" "DateTime" "dateTime" "Time" "time" "Quantity" "Quantity" "Ratio" "Ratio"
+        "Code" "Coding" "Concept" "CodeableConcept"))
+;; no-fhir-type : what a CQL type FHIR has no type for is stated as (a tuple, a choice, Any). The
+;; published libraries say "Resource" (FHIR's own code for any resource in R4 and R5; R4's "Any"
+;; is no code of R5), so a reader of theirs reads ours.
+(define no-fhir-type "Resource")
+;; interval-types : an interval's FHIR type, by its point type
+(define interval-types (hash "Date" "Period" "DateTime" "Period" "Quantity" "Range"))
+
+;; parameter-type : CType -> (values type-code many?)   a System type by the table (a Long is a
+;; string where the release in force has no integer64: R4, as the CQL IG maps it); a model's type by
+;; its own name (`FHIR.Observation` is Observation), a class nested in another
+;; (`FHIR.Patient.Contact`) a BackboneElement; an interval of dates a Period, of quantities a Range;
+;; a list its element's type, many; anything else (a tuple, a choice, an interval of numbers, Any)
+;; has no FHIR type
+(define (parameter-type t)
+  (define (one t)
+    (match t
+      ["Long" (let ([r (release-in-force)]) (if (or (not r) (equal? (release-name r) "R4")) "string" "integer64"))]
+      [(? string?) (or (hash-ref system-types t #f)
+                       (match (regexp-match #rx"^[^.]+[.](.+)$" t)
+                         [(list _ local) (if (regexp-match? #rx"[.]" local) "BackboneElement" local)]
+                         [_ no-fhir-type]))]
+      [(vector 'interval (? string? point)) (hash-ref interval-types point no-fhir-type)]
+      [_ no-fhir-type]))
+  (match t
+    [(vector 'list el) (values (one el) #t)]
+    [_ (values (one t) #f)]))
 
 ;; retrieves : elm-json -> (listof Retrieve)   every retrieve, in the order written (statements in
 ;; order; within a node, its keys by name — a hash has no order of its own)

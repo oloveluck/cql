@@ -8,14 +8,20 @@
 ;;; the canonical's last segment = the library name, so a locally held library serves a published
 ;;; Measure. `#lang cql` modules register theirs (fhir/registry); fhir-server's loader stores them.
 
-(require racket/contract racket/string net/base64)
+(require racket/contract racket/list racket/string net/base64
+         "elm/ast.rkt" "elm/json.rkt" "requirements.rkt")
 
 (provide (contract-out
           ;; the Library of a CQL source, or #f when it declares no `library Name`
           [library-resource (->* (string?) (#:library-base string?) (or/c hash? #f))]
           ;; the same, an error when there is no header
           [cql->library (->* (string?) (#:library-base string?) hash?)]
-          [default-library-base string?]))
+          [default-library-base string?]
+          ;; a Library with what its translation says of it: the ELM beside the CQL, its
+          ;; parameters, what it depends on and the data it retrieves
+          [computable-library (->* (hash? elm-library? (or/c list? #f) (-> string? (or/c string? #f) (or/c string? #f)))
+                                   (#:elm? boolean? #:included (-> string? (or/c string? #f) (or/c hash? #f)))
+                                   hash?)]))
 
 (define default-library-base "http://localhost/fhir")
 
@@ -38,6 +44,38 @@
 (define (cql->library src #:library-base [base default-library-base])
   (or (library-resource src #:library-base base)
       (raise-user-error 'cql "a CQL library needs a `library Name` header")))
+
+;; computable-library : Library elm-library Signature|#f (name version|#f -> canonical|#f) -> Library
+;; The Library as a MODULE (CRMI's computable and executable library, the CQL IG's cql-library):
+;;   content           the ELM as `application/elm+json` beside whatever it held (an ELM it held is
+;;                     replaced: one translation to a resource)
+;;   parameter         each parameter `in`, each definition `out`, typed (requirements.rkt)
+;;   relatedArtifact   what it depends on: included libraries, code systems, value sets
+;;   dataRequirement   what it retrieves
+;; An element with nothing to say is left out, and whatever else the Library holds stays. The
+;; Signature is the translator's (cql/compile `library-signature`), given by the caller so that
+;; this module loads no translator; without one no `parameter` is written.
+;; `included` answers an included library's terminology (requirements.rkt), for a retrieve filtered
+;; by a code or value set declared there.
+(define (computable-library lib elm signature library-canonical #:elm? [elm? #t]
+                            #:included [included (lambda (path version) #f)])
+  (define json (elm->jsexpr elm))
+  (define-values (related data) (library-requirements json library-canonical included))
+  (define kept (filter (lambda (c) (not (equal? (hash-ref c 'contentType #f) "application/elm+json")))
+                       (hash-ref lib 'content '())))
+  (define content
+    (if elm?
+        (append kept (list (hasheq 'contentType "application/elm+json"
+                                   'data (bytes->string/utf-8 (base64-encode (string->bytes/utf-8 (elm->json-string elm)) #"")))))
+        kept))
+  ;; what it depends on is this translation's; any other related artifact (a citation, its
+  ;; documentation) is the author's and stays
+  (define others (filter (lambda (a) (not (equal? (hash-ref a 'type #f) "depends-on"))) (hash-ref lib 'relatedArtifact '())))
+  (for/fold ([r (hash-set lib 'content content)])
+            ([kv (in-list (list (cons 'parameter (if signature (library-parameters signature) '()))
+                                (cons 'relatedArtifact (append others related))
+                                (cons 'dataRequirement data)))])
+    (if (pair? (cdr kv)) (hash-set r (car kv) (cdr kv)) (hash-remove r (car kv)))))
 
 (module+ test
   (require rackunit)

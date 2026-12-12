@@ -58,7 +58,7 @@
           [generic-codes (-> model-node? string? (listof cql-code?))]
           [run-library (-> elm-library? hash?)]     ; def-name(string) -> interpreted CqlValue
           [make-ienv   (->* () (#:defs hash? #:operands hash?) ienv?)]
-          [make-rlib   (->* (elm-library? hash? (or/c runtime? #f) hash?) (#:included (or/c #f (listof rlib?))) rlib?)]
+          [make-rlib   (->* (elm-library? hash? (or/c runtime? #f) hash?) (#:included (or/c #f (listof rlib?)) #:fallbacks hash?) rlib?)]
           [rlib-value  (-> rlib? string? cql-value?)]
           ;; rlib-eval : one ELM expression in a library's context (its definitions, functions,
           ;; terms and runtime): what an explanation evaluates a definition's parts with
@@ -159,7 +159,8 @@
 ;; picks (value-independent, so memoised).
 (struct rlib (name defs funcs params terms includes rt first-funcs overloads models include-index include-slots))
 
-;; make-rlib : elm-library (hash alias -> rlib) runtime (hash name -> value) -> rlib
+;; make-rlib : elm-library (hash alias -> rlib) runtime (hash name -> value) [#:fallbacks (hash name -> value)] -> rlib
+;; overrides: the parameter values the evaluation gives; fallbacks: values for a parameter given none that has no default
 ;; parameter values given by name override the library's defaults (the evaluation's parameters)
 ;; A LibTables is what make-rlib takes from an ELM library that is the same for every evaluation of
 ;; it: the functions by name (overloads in declaration order), the first overload of each, the
@@ -228,7 +229,7 @@
               #:when m)
     (values (model-url m) m)))
 
-(define (make-rlib lib includes rt overrides #:included [included #f])
+(define (make-rlib lib includes rt overrides #:included [included #f] #:fallbacks [fallbacks (hash)])
   (define now (if rt (runtime-now rt) (current-moment)))
   (match-define (libtables funcs first-funcs _defs _static models _params _coded
                            (indexes def-index param-index term-index include-index) overloads)
@@ -246,6 +247,7 @@
                   (delay-value (lambda ()
                                  (cond [(hash-has-key? overrides n) (hash-ref overrides n)]
                                        [(elm-parameter-def-default p) (run (elm-parameter-def-default p) (env))]
+                                       [(hash-has-key? fallbacks n) (hash-ref fallbacks n)]
                                        [else cql-null]))))))
   (define terms
     (lazy-table term-index
@@ -993,7 +995,8 @@
     [(cql-null? v) #t]
     [(elm-named-type? t)
      (define n (elm-named-type-name t))
-     (cond [(model-type-ref? n) (and (model-node? v) (node-is? v n))]
+     (cond [(model-type-ref? n) (or (and (model-node? v) (node-is? v n))
+                                    (and (cql-obj? v) (class-is? (cql-obj-class v) n)))]
            [(member (simple-name n) '("Any")) #t]
            [else (value-is-type? v n)])]
     [(elm-list-type? t) (and (list? v) (andmap (lambda (x) (value-fits? x (elm-list-type-element t))) v))]
@@ -1255,6 +1258,11 @@
     [("Quantity" "System.Quantity")
      (lambda (fields)
        (let ([v ((field fields) 'value)]) (if (num? v) (fp-quantity (->dec v) (or ((string-field fields) 'unit) "1") #f) cql-null)))]
+    [("Ratio" "System.Ratio")
+     (lambda (fields)
+       (define n ((field fields) 'numerator))
+       (define d ((field fields) 'denominator))
+       (if (and (fp-quantity? n) (fp-quantity? d)) (cql-ratio n d) cql-null))]
     [else (lambda (fields) (cql-obj class-type (for/hash ([kv (in-list fields)]) (values (car kv) (cdr kv)))))]))
 
 ;; singleton from : the sole element of a list (empty -> null, >1 -> error)
@@ -1826,6 +1834,8 @@
   (define type (if (string? type*) (elm-named-type type*) type*))
   (cond [(cql-null? v) #f]
         [(and (model-node? v) (elm-named-type? type)) (node-is? v (elm-named-type-name type))]
+        [(and (cql-obj? v) (elm-named-type? type) (model-type-ref? (elm-named-type-name type)))
+         (class-is? (cql-obj-class v) (elm-named-type-name type))]
         [(elm-named-type? type) (value-is-type? v (elm-named-type-name type))]
         [(elm-interval-type? type)
          (and (cql-interval? v)
@@ -1852,7 +1862,7 @@
 (define (convert-to v to-type)
   (if (cql-null? v) cql-null
       (case to-type
-        [("String") (render v)] [("Integer") (to-integer v)] [("Long") (fp-long (->int-val v))]
+        [("String") (if (moment? v) (moment->plain-string v) (render v))] [("Integer") (to-integer v)] [("Long") (fp-long (->int-val v))]
         [("Decimal") (->dec v)] [("Boolean") (to-boolean v)] [("Quantity") (to-quantity v)]
         [("Date") (to-temporal (if (moment? v) v (render v)) 'date)]
         [("DateTime") (to-temporal (if (moment? v) v (render v)) 'datetime)]

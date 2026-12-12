@@ -1,0 +1,1089 @@
+{
+  "resourceType": "Parameters",
+  "id": "cql-typemappingexampleresult",
+  "meta": {
+    "profile": [
+      "http://hl7.org/fhir/uv/cql/StructureDefinition/cql-evaluationresult"
+    ]
+  },
+  "parameter": [
+    {
+      "name": "Patient",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "example",
+        "_birthDate": {
+          "extension": [
+            {
+              "url": "http://hl7.org/fhir/StructureDefinition/patient-birthTime",
+              "valueDateTime": "1974-12-25T14:35:45-05:00"
+            }
+          ]
+        },
+        "active": true,
+        "address": [
+          {
+            "city": "PleasantVille",
+            "district": "Rainbow",
+            "line": [
+              "534 Erewhon St"
+            ],
+            "period": {
+              "start": "1974-12-25"
+            },
+            "postalCode": "84414",
+            "state": "UT",
+            "text": "534 Erewhon St PeasantVille, Utah 84414",
+            "type": "both",
+            "use": "home"
+          }
+        ],
+        "birthDate": "1974-12-25",
+        "contact": [
+          {
+            "address": {
+              "city": "PleasantVille",
+              "district": "Rainbow",
+              "line": [
+                "534 Erewhon St"
+              ],
+              "period": {
+                "start": "1974-12-25"
+              },
+              "postalCode": "3999",
+              "state": "VT",
+              "type": "both",
+              "use": "home"
+            },
+            "gender": "female",
+            "name": {
+              "_family": {
+                "extension": [
+                  {
+                    "url": "http://hl7.org/fhir/StructureDefinition/humanname-own-prefix",
+                    "valueString": "VV"
+                  }
+                ]
+              },
+              "family": "du Marché",
+              "given": [
+                "Bénédicte"
+              ]
+            },
+            "period": {
+              "start": "2012"
+            },
+            "relationship": [
+              {
+                "coding": [
+                  {
+                    "code": "N",
+                    "system": "http://terminology.hl7.org/CodeSystem/v2-0131"
+                  }
+                ]
+              }
+            ],
+            "telecom": [
+              {
+                "system": "phone",
+                "value": "+33 (237) 998327"
+              }
+            ]
+          }
+        ],
+        "deceasedBoolean": false,
+        "gender": "male",
+        "identifier": [
+          {
+            "assigner": {
+              "display": "Acme Healthcare"
+            },
+            "period": {
+              "start": "2001-05-06"
+            },
+            "system": "urn:oid:1.2.36.146.595.217.0.1",
+            "type": {
+              "coding": [
+                {
+                  "code": "MR",
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203"
+                }
+              ]
+            },
+            "use": "usual",
+            "value": "12345"
+          }
+        ],
+        "maritalStatus": {
+          "coding": [
+            {
+              "code": "M",
+              "system": "http://terminology.hl7.org/CodeSystem/v3-MaritalStatus"
+            }
+          ]
+        },
+        "name": [
+          {
+            "family": "Chalmers",
+            "given": [
+              "Peter",
+              "James"
+            ],
+            "use": "official"
+          },
+          {
+            "family": "Chalmers",
+            "given": [
+              "Jim"
+            ],
+            "use": "usual"
+          },
+          {
+            "family": "Windsor",
+            "given": [
+              "Peter",
+              "James"
+            ],
+            "period": {
+              "end": "2002"
+            },
+            "use": "maiden"
+          }
+        ],
+        "telecom": [
+          {
+            "rank": 1,
+            "system": "phone",
+            "use": "work",
+            "value": "(03) 5555 6473"
+          },
+          {
+            "rank": 2,
+            "system": "phone",
+            "use": "mobile",
+            "value": "(03) 3410 5613"
+          },
+          {
+            "period": {
+              "end": "2014"
+            },
+            "system": "phone",
+            "use": "old",
+            "value": "(03) 5555 8834"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CQLBooleanExample",
+      "valueBoolean": true
+    },
+    {
+      "name": "CQLCodeExample",
+      "valueCoding": {
+        "code": "example-code",
+        "system": "http://hl7.org/fhir/uv/cql/CodeSystem/example"
+      }
+    },
+    {
+      "name": "CQLCodeSystemExample",
+      "valueCanonical": "http://hl7.org/fhir/uv/cql/CodeSystem/example"
+    },
+    {
+      "name": "CQLConceptExample",
+      "valueCodeableConcept": {
+        "coding": [
+          {
+            "code": "example-code",
+            "system": "http://hl7.org/fhir/uv/cql/CodeSystem/example"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CQLDateExample",
+      "valueDate": "2024-01-01"
+    },
+    {
+      "name": "CQLDateTimeExample",
+      "valueDateTime": "2024-01-01T10:30:00Z"
+    },
+    {
+      "name": "CQLPartialDateTimeExample",
+      "valueDateTime": "2024-01-01"
+    },
+    {
+      "name": "CQLDecimalExample",
+      "valueDecimal": 10.0
+    },
+    {
+      "_valueDecimal": {
+        "extension": [
+          {
+            "url": "http://hl7.org/fhir/StructureDefinition/quantity-precision",
+            "valueInteger": 4
+          }
+        ]
+      },
+      "name": "CQLDecimalPrecisionExample",
+      "valueDecimal": 10.0
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "System.Long"
+        }
+      ],
+      "name": "CQLLongExample",
+      "valueString": "10"
+    },
+    {
+      "name": "CQLIntegerExample",
+      "valueInteger": 10
+    },
+    {
+      "name": "CQLQuantityExample",
+      "valueQuantity": {
+        "code": "mg",
+        "system": "http://unitsofmeasure.org",
+        "value": 10
+      }
+    },
+    {
+      "name": "CQLRatioExample",
+      "valueRatio": {
+        "denominator": {
+          "code": "mg",
+          "system": "http://unitsofmeasure.org",
+          "value": 10
+        },
+        "numerator": {
+          "code": "mg",
+          "system": "http://unitsofmeasure.org",
+          "value": 5
+        }
+      }
+    },
+    {
+      "name": "CQLStringExample",
+      "valueString": "John"
+    },
+    {
+      "name": "CQLTimeExample",
+      "valueTime": "10:30:00"
+    },
+    {
+      "name": "CQLValueSetExample",
+      "valueCanonical": "http://hl7.org/fhir/uv/cql/ValueSet/shareable-example"
+    },
+    {
+      "_valueCanonical": {
+        "extension": [
+          {
+            "url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason",
+            "valueCode": "unknown"
+          }
+        ]
+      },
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "System.Vocabulary"
+        }
+      ],
+      "name": "CQLVocabularyExample",
+      "valueCanonical": "http://example.org/test/npe-preventer"
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "Interval<System.Date>"
+        }
+      ],
+      "name": "CQLDateIntervalExample",
+      "valuePeriod": {
+        "end": "2024-01-31",
+        "start": "2024-01-01"
+      }
+    },
+    {
+      "name": "CQLDateTimeIntervalExample",
+      "valuePeriod": {
+        "end": "2024-01-31T10:30:00Z",
+        "start": "2024-01-01T10:30:00Z"
+      }
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "Interval<System.Time>"
+        }
+      ],
+      "name": "CQLTimeIntervalExample",
+      "part": [
+        {
+          "name": "low",
+          "valueTime": "10:30:00"
+        },
+        {
+          "name": "high",
+          "valueTime": "11:30:00"
+        }
+      ]
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "Interval<System.Integer>"
+        }
+      ],
+      "name": "CQLIntegerIntervalExample",
+      "valueRange": {
+        "high": {
+          "value": 10
+        },
+        "low": {
+          "value": 5
+        }
+      }
+    },
+    {
+      "name": "CQLQuantityIntervalExample",
+      "valueRange": {
+        "high": {
+          "code": "mg",
+          "system": "http://unitsofmeasure.org",
+          "value": 10
+        },
+        "low": {
+          "code": "mg",
+          "system": "http://unitsofmeasure.org",
+          "value": 5
+        }
+      }
+    },
+    {
+      "name": "CQLListExample",
+      "valueInteger": 1
+    },
+    {
+      "name": "CQLListExample",
+      "valueInteger": 2
+    },
+    {
+      "name": "CQLListExample",
+      "valueInteger": 3
+    },
+    {
+      "name": "CQLListExample",
+      "valueInteger": 4
+    },
+    {
+      "name": "CQLListExample",
+      "valueInteger": 5
+    },
+    {
+      "name": "CQLTupleExample",
+      "part": [
+        {
+          "name": "X",
+          "valueInteger": 1
+        },
+        {
+          "name": "Y",
+          "valueInteger": 1
+        }
+      ]
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "List<Choice<System.Integer,System.Decimal>>"
+        }
+      ],
+      "name": "CQLChoiceListExample",
+      "valueInteger": 1
+    },
+    {
+      "name": "CQLChoiceListExample",
+      "valueDecimal": 1.0
+    },
+    {
+      "name": "CQLTupleListExample",
+      "part": [
+        {
+          "name": "X",
+          "valueInteger": 1
+        },
+        {
+          "name": "Y",
+          "valueInteger": 1
+        }
+      ]
+    },
+    {
+      "name": "CQLTupleListExample",
+      "part": [
+        {
+          "name": "X",
+          "valueInteger": 1
+        },
+        {
+          "name": "Y",
+          "valueInteger": 2
+        }
+      ]
+    },
+    {
+      "name": "CQLTupleListExample",
+      "part": [
+        {
+          "name": "X",
+          "valueInteger": 1
+        },
+        {
+          "name": "Y",
+          "valueInteger": 3
+        }
+      ]
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "Tuple{id:System.Integer,name:System.String,address:List<Tuple{street:System.String,city:System.String,state:System.String}>}"
+        }
+      ],
+      "name": "CQLComplexTupleExample",
+      "part": [
+        {
+          "name": "id",
+          "valueInteger": 1
+        },
+        {
+          "name": "name",
+          "valueString": "Patrick"
+        },
+        {
+          "name": "address",
+          "part": [
+            {
+              "name": "street",
+              "valueString": "123 Spinning Ave"
+            },
+            {
+              "name": "city",
+              "valueString": "Dayton"
+            },
+            {
+              "name": "state",
+              "valueString": "OH"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "List<Tuple{id:System.Integer,name:System.String,address:List<Tuple{street:System.String,city:System.String,state:System.String}>}>"
+        }
+      ],
+      "name": "CQLComplexTupleListExample",
+      "part": [
+        {
+          "name": "id",
+          "valueInteger": 1
+        },
+        {
+          "name": "name",
+          "valueString": "Patrick"
+        },
+        {
+          "name": "address",
+          "part": [
+            {
+              "name": "street",
+              "valueString": "123 Spinning Ave"
+            },
+            {
+              "name": "city",
+              "valueString": "Dayton"
+            },
+            {
+              "name": "state",
+              "valueString": "OH"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "_valueBoolean": {
+        "extension": [
+          {
+            "url": "http://hl7.org/fhir/StructureDefinition/cqf-isEmptyList",
+            "valueBoolean": true
+          }
+        ]
+      },
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "List<Tuple{id:System.Integer,name:System.String,address:List<Tuple{street:System.String,city:System.String,state:System.String}>}>"
+        }
+      ],
+      "name": "CQLEmptyListExample"
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "List<List<System.Integer>>"
+        }
+      ],
+      "name": "CQLListListExample",
+      "part": [
+        {
+          "name": "element",
+          "valueInteger": 1
+        },
+        {
+          "name": "element",
+          "valueInteger": 2
+        },
+        {
+          "name": "element",
+          "valueInteger": 3
+        },
+        {
+          "name": "element",
+          "valueInteger": 4
+        },
+        {
+          "name": "element",
+          "valueInteger": 5
+        }
+      ]
+    },
+    {
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "List<List<System.Integer>>"
+        }
+      ],
+      "name": "CQLListListExample",
+      "part": [
+        {
+          "name": "element",
+          "valueInteger": 1
+        },
+        {
+          "name": "element",
+          "valueInteger": 2
+        },
+        {
+          "name": "element",
+          "valueInteger": 3
+        },
+        {
+          "name": "element",
+          "valueInteger": 4
+        },
+        {
+          "name": "element",
+          "valueInteger": 5
+        }
+      ]
+    },
+    {
+      "_valueBoolean": {
+        "extension": [
+          {
+            "url": "http://hl7.org/fhir/StructureDefinition/cqf-isEmptyTuple",
+            "valueBoolean": true
+          }
+        ]
+      },
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "Tuple{}"
+        }
+      ],
+      "name": "CQLEmptyTupleExample"
+    },
+    {
+      "name": "FHIRBooleanExample",
+      "valueBoolean": true
+    },
+    {
+      "name": "FHIRStringExample",
+      "valueString": "Chalmers"
+    },
+    {
+      "name": "FHIRQuantityExample",
+      "valueQuantity": {
+        "system": "http://unitsofmeasure.org",
+        "unit": "mg/dL",
+        "value": 76.0
+      }
+    },
+    {
+      "name": "FHIRPeriodExample",
+      "valuePeriod": {
+        "start": "1974-12-25"
+      }
+    },
+    {
+      "name": "FHIRRangeExample",
+      "valueRange": {
+        "high": {
+          "code": "mg/dL",
+          "system": "http://unitsofmeasure.org",
+          "unit": "mg/dL",
+          "value": 109.0
+        },
+        "low": {
+          "code": "mg/dL",
+          "system": "http://unitsofmeasure.org",
+          "unit": "mg/dL",
+          "value": 40.0
+        }
+      }
+    },
+    {
+      "name": "FHIRObservationExample",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "blood-glucose",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "laboratory",
+                "display": "Laboratory",
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category"
+              }
+            ],
+            "text": "Laboratory"
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "code": "2339-0",
+              "display": "Glucose Bld-mCnc",
+              "system": "http://loinc.org"
+            }
+          ],
+          "text": "Glucose Bld-mCnc"
+        },
+        "effectiveDateTime": "2005-07-05",
+        "referenceRange": [
+          {
+            "appliesTo": [
+              {
+                "coding": [
+                  {
+                    "code": "normal",
+                    "display": "Normal Range",
+                    "system": "http://terminology.hl7.org/CodeSystem/referencerange-meaning"
+                  }
+                ],
+                "text": "Normal Range"
+              }
+            ],
+            "high": {
+              "code": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "unit": "mg/dL",
+              "value": 109.0
+            },
+            "low": {
+              "code": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "unit": "mg/dL",
+              "value": 40.0
+            }
+          }
+        ],
+        "status": "final",
+        "subject": {
+          "display": "Amy Shaw",
+          "reference": "Patient/example"
+        },
+        "valueQuantity": {
+          "system": "http://unitsofmeasure.org",
+          "unit": "mg/dL",
+          "value": 76.0
+        }
+      }
+    },
+    {
+      "name": "FHIRObservationListExample",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "blood-glucose",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "laboratory",
+                "display": "Laboratory",
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category"
+              }
+            ],
+            "text": "Laboratory"
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "code": "2339-0",
+              "display": "Glucose Bld-mCnc",
+              "system": "http://loinc.org"
+            }
+          ],
+          "text": "Glucose Bld-mCnc"
+        },
+        "effectiveDateTime": "2005-07-05",
+        "referenceRange": [
+          {
+            "appliesTo": [
+              {
+                "coding": [
+                  {
+                    "code": "normal",
+                    "display": "Normal Range",
+                    "system": "http://terminology.hl7.org/CodeSystem/referencerange-meaning"
+                  }
+                ],
+                "text": "Normal Range"
+              }
+            ],
+            "high": {
+              "code": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "unit": "mg/dL",
+              "value": 109.0
+            },
+            "low": {
+              "code": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "unit": "mg/dL",
+              "value": 40.0
+            }
+          }
+        ],
+        "status": "final",
+        "subject": {
+          "display": "Amy Shaw",
+          "reference": "Patient/example"
+        },
+        "valueQuantity": {
+          "system": "http://unitsofmeasure.org",
+          "unit": "mg/dL",
+          "value": 76.0
+        }
+      }
+    },
+    {
+      "name": "FHIRObservationListExample",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "blood-pressure",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs",
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category"
+              }
+            ],
+            "text": "Vital Signs"
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "code": "85354-9",
+              "display": "Blood pressure panel with all children optional",
+              "system": "http://loinc.org"
+            }
+          ],
+          "text": "Blood pressure systolic and diastolic"
+        },
+        "component": [
+          {
+            "code": {
+              "coding": [
+                {
+                  "code": "8480-6",
+                  "display": "Systolic blood pressure",
+                  "system": "http://loinc.org"
+                }
+              ],
+              "text": "Systolic blood pressure"
+            },
+            "valueQuantity": {
+              "code": "mm[Hg]",
+              "system": "http://unitsofmeasure.org",
+              "unit": "mmHg",
+              "value": 109
+            }
+          },
+          {
+            "code": {
+              "coding": [
+                {
+                  "code": "8462-4",
+                  "display": "Diastolic blood pressure",
+                  "system": "http://loinc.org"
+                }
+              ],
+              "text": "Diastolic blood pressure"
+            },
+            "valueQuantity": {
+              "code": "mm[Hg]",
+              "system": "http://unitsofmeasure.org",
+              "unit": "mmHg",
+              "value": 44
+            }
+          }
+        ],
+        "effectiveDateTime": "1999-07-02",
+        "encounter": {
+          "display": "GP Visit"
+        },
+        "status": "final",
+        "subject": {
+          "display": "Amy Shaw",
+          "reference": "Patient/example"
+        }
+      }
+    },
+    {
+      "name": "FHIRObservationListExample",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "bmi",
+        "category": [
+          {
+            "coding": [
+              {
+                "code": "vital-signs",
+                "display": "Vital Signs",
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category"
+              }
+            ],
+            "text": "Vital Signs"
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "code": "39156-5",
+              "display": "Body mass index (BMI) [Ratio]",
+              "system": "http://loinc.org"
+            }
+          ],
+          "text": "BMI"
+        },
+        "effectiveDateTime": "1999-07-02",
+        "encounter": {
+          "display": "GP Visit"
+        },
+        "status": "final",
+        "subject": {
+          "display": "Amy Shaw",
+          "reference": "Patient/example"
+        },
+        "valueQuantity": {
+          "code": "kg/m2",
+          "system": "http://unitsofmeasure.org",
+          "unit": "kg/m2",
+          "value": 16.2
+        }
+      }
+    },
+    {
+      "_valueBoolean": {
+        "extension": [
+          {
+            "url": "http://hl7.org/fhir/StructureDefinition/cqf-isEmptyList",
+            "valueBoolean": true
+          }
+        ]
+      },
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/cqf-cqlType",
+          "valueString": "List<FHIR.Observation>"
+        }
+      ],
+      "name": "FHIRObservationEmptyListExample"
+    },
+    {
+      "name": "FHIRBackboneElementExample",
+      "part": [
+        {
+          "name": "relationship",
+          "valueCodeableConcept": {
+            "coding": [
+              {
+                "code": "N",
+                "system": "http://terminology.hl7.org/CodeSystem/v2-0131"
+              }
+            ]
+          }
+        },
+        {
+          "name": "name",
+          "valueHumanName": {
+            "_family": {
+              "extension": [
+                {
+                  "url": "http://hl7.org/fhir/StructureDefinition/humanname-own-prefix",
+                  "valueString": "VV"
+                }
+              ]
+            },
+            "family": "du Marché",
+            "given": [
+              "Bénédicte"
+            ]
+          }
+        },
+        {
+          "name": "telecom",
+          "valueContactPoint": {
+            "system": "phone",
+            "value": "+33 (237) 998327"
+          }
+        },
+        {
+          "name": "address",
+          "valueAddress": {
+            "city": "PleasantVille",
+            "district": "Rainbow",
+            "line": [
+              "534 Erewhon St"
+            ],
+            "period": {
+              "start": "1974-12-25"
+            },
+            "postalCode": "3999",
+            "state": "VT",
+            "type": "both",
+            "use": "home"
+          }
+        },
+        {
+          "name": "gender",
+          "valueCode": "female"
+        },
+        {
+          "name": "period",
+          "valuePeriod": {
+            "start": "2012"
+          }
+        }
+      ]
+    },
+    {
+      "name": "FHIRSimpleExtensionExample",
+      "part": [
+        {
+          "name": "url",
+          "valueUri": "http://hl7.org/fhir/StructureDefinition/patient-birthTime"
+        },
+        {
+          "name": "value",
+          "valueDateTime": "1974-12-25T14:35:45-05:00"
+        }
+      ]
+    },
+    {
+      "name": "FHIRComplexExtensionExample",
+      "part": [
+        {
+          "name": "url",
+          "valueUri": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-ethnicity"
+        },
+        {
+          "name": "extension",
+          "part": [
+            {
+              "name": "url",
+              "valueUri": "ombCategory"
+            },
+            {
+              "name": "value",
+              "valueCoding": {
+                "code": "2135-2",
+                "display": "Hispanic or Latino",
+                "system": "urn:oid:2.16.840.1.113883.6.238"
+              }
+            }
+          ]
+        },
+        {
+          "name": "extension",
+          "part": [
+            {
+              "name": "url",
+              "valueUri": "detailed"
+            },
+            {
+              "name": "value",
+              "valueCoding": {
+                "code": "2184-0",
+                "display": "Dominican",
+                "system": "urn:oid:2.16.840.1.113883.6.238"
+              }
+            }
+          ]
+        },
+        {
+          "name": "extension",
+          "part": [
+            {
+              "name": "url",
+              "valueUri": "detailed"
+            },
+            {
+              "name": "value",
+              "valueCoding": {
+                "code": "2148-5",
+                "display": "Mexican",
+                "system": "urn:oid:2.16.840.1.113883.6.238"
+              }
+            }
+          ]
+        },
+        {
+          "name": "extension",
+          "part": [
+            {
+              "name": "url",
+              "valueUri": "text"
+            },
+            {
+              "name": "value",
+              "valueString": "Hispanic or Latino"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

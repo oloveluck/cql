@@ -48,7 +48,10 @@
   [compile-expr    (-> any/c (or/c ok? err?))]
   ;; library-expression-compiler : cql-library -> (cql-expression-AST -> (ok elm-expr) | (err cql-error))
   ;; an expression translated IN a library, as one more definition of it would be
-  [library-expression-compiler (-> cql-library? (-> any/c (or/c ok? err?)))]))
+  [library-expression-compiler (-> cql-library? (-> any/c (or/c ok? err?)))]
+  ;; library-signature : elm-library -> Signature|#f   what a library translated in this process
+  ;; takes and answers: (list use name CType access) for each parameter ('in) and definition ('out)
+  [library-signature (-> elm-library? (or/c list? #f))]))
 
 ;; current-library-resolver : (parameter (symbol (or string #f) -> (or cql-library #f)))
 ;; finds an included library's source AST by name and version; #f = unknown (references into it still
@@ -282,8 +285,34 @@
            (lambda (e) (if (current-partial?) (list (raising-definition (symbol->string (cql-def-name d)) e)) '())))]
          [(? cql-func?) (collecting (lambda () (list (compile-function-def d lx))) '())]
          [_ '()]))))
-  (elm-library (and (cql-library-id lib) (symbol->string (cql-library-id lib))) (cql-library-version lib)
-               usings includes params codesystems valuesets codes concepts contexts statements))
+  (define elm
+    (elm-library (and (cql-library-id lib) (symbol->string (cql-library-id lib))) (cql-library-version lib)
+                 usings includes params codesystems valuesets codes concepts contexts statements))
+  (hash-set! signatures elm (signature-of defs lx))
+  elm)
+
+;; ---- what a library takes and answers ---------------------------------------
+;; A Signature is (listof Entry), in the order written; an Entry is (list use name CType access):
+;;   use    : 'in (a parameter) | 'out (a definition; a `context X` is the definition X)
+;;   access : "Public" | "Private" | #f (not said)
+;; It is what a FHIR Library states as its `parameter` list (requirements.rkt writes it). Kept
+;; beside the ELM it was made with, by the ELM's identity: the types are the translator's, and the
+;; ELM as written does not carry them. A definition that failed to translate is "Any".
+(define signatures (make-weak-hasheq))
+;; library-signature : elm-library -> Signature|#f   #f for an ELM this process did not translate
+(define (library-signature elm) (hash-ref signatures elm #f))
+(define (signature-of defs lx)
+  (define (typed thunk) (with-handlers ([cql-error? (lambda (_) "Any")]) (thunk)))
+  (for/list ([d (in-list defs)]
+             #:when (match d
+                      [(cql-context name) (eq? (hash-ref (lctx-defs lx) name #f) 'context)]
+                      [_ (or (cql-parameter? d) (cql-def? d))]))
+    (match d
+      [(? cql-parameter?)
+       (list 'in (symbol->string (cql-parameter-name d)) (typed (lambda () (param-type d))) (cql-parameter-access d))]
+      [(cql-context name) (list 'out (symbol->string name) (typed (lambda () (cdr (def-info lx name)))) #f)]
+      [(? cql-def?)
+       (list 'out (symbol->string (cql-def-name d)) (typed (lambda () (cdr (def-info lx (cql-def-name d))))) (cql-def-access d))])))
 
 ;; term-ref-of : kind -> (term-ref -> elm-term-ref)   a local name or Library.name
 ;; known-term : kind ref -> ref   a terminology reference must name a definition of its kind in this
@@ -1376,6 +1405,15 @@
         (if (list-ctype? el)
             (values (elm-unary "Flatten" q #f) el)
             (values q pt))]
+       ;; a property of a LIST of tuples is each tuple's, as the reference translator writes it
+       ;; ($this in list return all $this.p): read as a property of the list it was null
+       [(and (list-ctype? tt) (tuple-ctype? (ctype-element tt)))
+        (define q (elm-query (list (cons "$this" tn)) '() '() #f
+                             (elm-property (elm-alias-ref "$this") (symbol->string name) #f) 'all #f #f))
+        (define el (property-type (ctype-element tt) (symbol->string name)))
+        (if (list-ctype? el)
+            (values (elm-unary "Flatten" q #f) el)
+            (values q pt))]
        [else (values (elm-property tn (symbol->string name) #f) pt)])]))
 
 ;; no-element! : CType element-name -> #f   raises when the type is a class of the model (or a list
@@ -1588,7 +1626,7 @@
 ;; ---- overloads and conversions ----------------------------------------------
 ;; conversion-cost : CType CType -> number|#f   0 exact/subtype, 1 one implicit conversion, 2 two
 (define (conversion-cost from to)
-  (define m (lctx-model (L)))
+  (define m (or (lctx-model (L)) (argument-model)))
   (cond
     [(equal? from to) 0]
     [(or (equal? to "Any") (equal? from "Any")) 0]
@@ -1670,10 +1708,16 @@
      (if (eq? n2 n) n (coerce n2 t2 to))]
     [else n]))
 
+;; argument-model : the calling library's model while an overload of ANOTHER library is chosen. The
+;; arguments are the caller's values: a library that declares no model (CDC's OMTKLogic takes a
+;; System Concept) is still given a FHIR CodeableConcept, converted by the caller's model.
+(define argument-model (make-parameter #f))
+
 ;; resolve-overload : (listof cql-func) (listof CType) lctx -> cql-func|#f   cheapest applicable
 (define (resolve-overload cands ts lx)
+  (define callers (lctx-model (L)))
   (define scored
-    (parameterize ([current-lctx lx])
+    (parameterize ([current-lctx lx] [argument-model callers])
       (for*/list ([f (in-list cands)]
                   #:when (= (length (cql-func-operands f)) (length ts))
                   [cost (in-value (for/fold ([acc 0]) ([o (in-list (cql-func-operands f))] [t (in-list ts)])
@@ -1780,7 +1824,9 @@
   (define (el t) (or (ctype-element t) "Any"))
   (case name
     [(Start End PointFrom Width Min Max Sum First Last SingletonFrom Median Mode Product Indexer) (el t0)]
-    [(Abs Predecessor Successor Distinct Tail Take Skip Slice Expand Collapse LowBoundary HighBoundary Message) t0]
+    [(Abs Predecessor Successor Distinct Tail Take Skip Slice Collapse LowBoundary HighBoundary Message) t0]
+    ;; expand of a list of intervals is a list of intervals; of ONE interval, the list of its points
+    [(Expand) (if (interval-ctype? t0) (list-ctype (el t0)) t0)]
     [(Flatten) (let ([e (ctype-element t0)]) (if (list-ctype? e) e t0))]
     [(Coalesce) (or (for/first ([t (in-list ts)] #:unless (equal? t "Any")) t) "Any")]
     [else "Any"]))

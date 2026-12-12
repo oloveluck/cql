@@ -116,13 +116,16 @@
                             (cond [(eq? r 'false) 'false] [(eq? r 'empty) (loop (cdr xs) (cdr ys) 'empty)]
                                   [else (loop (cdr xs) (cdr ys) acc)])]))]))
 (define (interval-equal a b)
-  (define lo (bound-equal (iv-low a) (iv-low b)))    ; #f bound (unbounded/unknown) -> 'empty
-  (define hi (bound-equal (iv-high a) (iv-high b)))
+  ;; a bound that is not there: closed, it is the point type's least or greatest value, the same
+  ;; point for both intervals; open, it is unknown
+  (define lo (bound-equal (iv-low a) (iv-low b) (and (iv-loc a) (iv-loc b))))
+  (define hi (bound-equal (iv-high a) (iv-high b) (and (iv-hic a) (iv-hic b))))
   (cond [(or (eq? lo 'false) (eq? hi 'false)) 'false]
         [(and (eq? lo 'true) (eq? hi 'true)
               (eq? (iv-loc a) (iv-loc b)) (eq? (iv-hic a) (iv-hic b))) 'true]
         [else 'empty]))
-(define (bound-equal a b) (cond [(and (not a) (not b)) 'empty] [(or (not a) (not b)) 'empty] [else (cql-equal a b)]))
+(define (bound-equal a b both-closed?)
+  (cond [(and (not a) (not b)) (if both-closed? 'true 'empty)] [(or (not a) (not b)) 'empty] [else (cql-equal a b)]))
 (define (tuple-equal a b)
   (define ka (sort (hash-keys (cql-tuple-fields a)) symbol<?))
   (define kb (sort (hash-keys (cql-tuple-fields b)) symbol<?))
@@ -266,7 +269,11 @@
   (check-equal? (cql-equal (list 1 cql-null) (list 1 2)) 'empty)
   (check-equal? (cql-equal (cql-interval 1 5 #t #t) (cql-interval 1 5 #t #t)) 'true)
   (check-equal? (cql-equal (cql-interval 1 5 #t #t) (cql-interval 1 4 #t #t)) 'false)      ; [1,5) is [1,4] once built
-  (check-equal? (cql-equal (cql-interval #f 5 #t #t) (cql-interval #f 5 #t #t)) 'empty)
+  ;; a closed bound that is not there is the type's least value, the same for both; an open one is unknown
+  (check-equal? (cql-equal (cql-interval #f 5 #t #t) (cql-interval #f 5 #t #t)) 'true)
+  (check-equal? (cql-equal (cql-interval #f 5 #f #t) (cql-interval #f 5 #f #t)) 'empty)
+  (check-equal? (cql-equal (cql-interval #f 5 #t #t) (cql-interval #f 6 #t #t)) 'false)
+  (check-equal? (cql-equal (cql-interval #f 5 #t #t) (cql-interval 1 5 #t #t)) 'empty)
   (check-equal? (cql-equal (cql-tuple (hash 'a 1 'b 2)) (cql-tuple (hash 'b 2 'a 1))) 'true)
   (check-equal? (cql-equal (cql-tuple (hash 'a 1)) (cql-tuple (hash 'b 1))) 'false)
   (check-equal? (cql-equal (cql-code "a" "s" #f #f) (cql-code "a" "s" #f #f)) 'true)

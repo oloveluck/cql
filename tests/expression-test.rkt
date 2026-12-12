@@ -43,7 +43,8 @@
           'subject (hasheq 'reference (string-append "Patient/" pid))
           'valueQuantity (hasheq 'value value 'unit "%" 'system "http://unitsofmeasure.org" 'code "%")))
 
-(define data (resources->data-source (list screening common elm-only (patient "ann" "female") (patient "bob" "male")
+(define bare (hasheq 'resourceType "Library" 'id "Bare" 'name "Bare" 'url "http://example.org/Library/Bare"))
+(define data (resources->data-source (list screening common elm-only bare (patient "ann" "female") (patient "bob" "male")
                                            (a1c "o1" "ann" 9.5) (a1c "o2" "ann" 7.0))))
 (define evaluation (make-context #:data data))
 (define sc (scope '("http://example.org/Library/Screening|1.0") #f))
@@ -106,7 +107,9 @@
 
 ;; what is wrong, by kind, when the expression is prepared
 (check-equal? (kind (lambda () (ask "text/cql-identifier" "Has A1c" (scope '("http://example.org/Library/Nope") #f)))) 'no-library)
-(check-equal? (kind (lambda () (ask "text/cql-identifier" "X" (scope '("http://example.org/Library/ElmOnly") #f)))) 'no-source)
+;; (a Library whose only content is ELM is held by it: tests/elm-library-test.rkt; this one's is not ELM)
+(check-equal? (kind (lambda () (ask "text/cql-identifier" "X" (scope '("http://example.org/Library/ElmOnly") #f)))) 'not-compiled)
+(check-equal? (kind (lambda () (ask "text/cql-identifier" "X" (scope '("http://example.org/Library/Bare") #f)))) 'no-source)
 (check-equal? (kind (lambda () (ask "text/cql-expression" "1 +"))) 'not-compiled)
 (check-equal? (kind (lambda () (ask "text/cql-expression" "\"Cuont\" + 1"))) 'not-compiled)
 (define missing (with-handlers ([exn:fail:expression? values]) (ask "text/cql-identifier" "Has A1")))
@@ -126,5 +129,7 @@
 (define count (ask "text/cql-identifier" "Count"))
 (check-equal? (list (run-expression count ctx) (expression-true? has ctx) (expression-true? a1cs ctx)) '(2 #t #t))
 
-;; no reading as FHIR JSON yet
-(check-exn #rx"no reading as FHIR JSON yet" (lambda () (expression-json count ctx)))
+;; a value read as FHIR JSON (the CQL IG's mapping, cql/fhir-values): a list is its items
+(check-equal? (expression-json count ctx) '(2))
+(check-equal? (expression-json has ctx) '(#t))
+(check-equal? (map (lambda (r) (hash-ref r 'resourceType)) (expression-json a1cs ctx)) '("Observation" "Observation"))

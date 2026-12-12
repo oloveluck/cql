@@ -1460,3 +1460,139 @@ operators, `if`/`case`. Layers:
     (`OMTKLogic.GetMedicationCode`; and a list of tuples to `CalculateMMEs`: two of CDC's).
   - tests/expression-test.rkt (36 checks: the foundation finds this package by the language's
     name; nothing of cql/expression is required by the test).
+
+- **The Library as the module** (2026-12-12; the fhir repository's `docs/ecosystem-alignment-plan.md`,
+  phase C). A FHIR Library is what a CQL library is published as: its CQL, its ELM, what it takes and
+  answers, what it depends on and the data it reads. This package now writes all of that, reads the
+  ELM back, and serves the two operations the guide "Using CQL with FHIR" (CQL IG 2.0.0) defines.
+  Every part is held to other people's content (fhir-examples' `ecosystem/`).
+  - **The four published Libraries the translator refused** (`tests/published-forms-test.rkt`).
+    `context Immunization`: a context the ModelInfo does not declare, named after a class of the
+    model, is the context of that class, keyed by its `id` (`model/modelinfo.rkt` `class-context`;
+    WHO). A value of the CALLER's model given to a function of a library that uses no model
+    (CDC's OMTKLogic takes a `Concept`): the argument is converted by the caller's conversions
+    (`compile.rkt` `argument-model`). All 363 published Libraries that carry their CQL translate.
+  - **What a library takes and answers** (`compile.rkt` `library-signature`: a Signature is
+    `(list use name CType access)` entries, parameters `in` and definitions `out` — the context's
+    own definition among them —, kept beside the ELM by its identity). `requirements.rkt`:
+    `library-parameters` (the Signature as `Library.parameter`: private left out, a list `max *`,
+    a type by `parameter-type` — a System type by a table, a Long a string in R4, a model's type by
+    its name, a nested class `BackboneElement`, an interval of dates a Period and of quantities a
+    Range, and anything FHIR has no type for `Resource`, as the published libraries say it),
+    `library-requirements` now resolves a code or value set declared in an INCLUDED library
+    (`library-terminology` reads an AST's terminology with nothing translated). `library.rkt`
+    `computable-library`: the Library with its ELM beside its CQL (`application/elm+json`, one
+    content, replaced when made again), `parameter`, `relatedArtifact` and `dataRequirement`; what
+    its author wrote besides stays. The workspace's Libraries are made by it.
+    Held to the 363 published Libraries, entry by entry (fhir-examples
+    `ecosystem/libraries-test.rkt`): `parameter` 5,609 the same and 35 in three named classes
+    (24 wider there: CDC's `if … else {}`; 2 narrower; 9 not in the CQL: stale resources);
+    `dataRequirement` 300 the same; `relatedArtifact` 1,659; nothing under no class. Found by it:
+    `expand X per day` of one interval was typed as the interval (it is a list).
+  - **CQL values as FHIR** (`fhir-values.rkt`: `value->parameters`, `parameters->values`,
+    `value->fhir-json`, `ctype->cql-type`), by the guide's mapping (its conformance requirement
+    4.3): a list is the parameter repeated (a list inside a list a `part` of `element`s), a tuple
+    and a backbone element are `part`s, an interval of Dates or DateTimes a Period, of Quantities
+    or numbers a Range, any other interval parts `low`/`high`, null `_valueBoolean` with a
+    data-absent-reason, an empty list and an empty tuple the guide's `cqf-isEmptyList` /
+    `cqf-isEmptyTuple`, and the `cqf-cqlType` extension where the FHIR form does not say the CQL
+    type (`plain?`). Decided where the guide is silent, each tested: a string with no characters
+    is `_valueString` typed `System.String` (FHIR has no empty string; it was written `""`, which
+    is no FHIR); a null ITEM of a list carries the list's type (a list of one null was written as
+    a null is); a decimal's digits are kept by `quantity-precision` where the JSON number would
+    show fewer; a profile of Quantity that `value[x]` does not name is a Quantity. The seam's
+    reading of a value as FHIR JSON (`cql/expression`) is `value->fhir-json`.
+    The guide's own example (`tests/vendor/cql-ig/`: TypeMappingExample.cql and its published
+    result): of 46 definitions 39 are identical to the published Parameters, one differs only in
+    which entries carry the type, and six are named as the published result's own
+    (`tests/evaluate-operation-test.rkt` says each: partial times written without seconds, a
+    definition's name misspelt there, an extension the example Patient does not hold).
+  - **`Library/$evaluate` and `$cql`** (`operations.rkt`, on the guide's OperationDefinitions in
+    `definitions/`; registered, loaded by name by fhir-mcp, fhir-server and the tools). The
+    Library by `url`, `library` or as the subject; `subject`, `expression` (names), `parameters`,
+    `data` (a Bundle read before the data source: the foundation's `layered-data-source`),
+    `useServerData`, `includePrivate`; the endpoints and `prefetchData` are refused by name. A
+    definition that fails holds an OperationOutcome, the rest are answered. A DateTime written
+    without a zone takes the caller's (`current-evaluation-offset`), else UTC. `$cql` builds a
+    library around the expression (the libraries given included, each parameter declared from its
+    value's type, `context Patient`). Through the seam: `cql/expression` `library-results`,
+    `library-computed`.
+  - **Held to the reference engine** (fhir-examples `ecosystem/library-evaluate.rkt`, its truth
+    asked of `cqf-fhir-cr` 4.17.0 and committed BEFORE the operation was run on a case: 594 cases,
+    every Library of the CQL IG, CDC's opioid guide and WHO's immunization guide for the guide's
+    example patients). As first measured, unread: 8,530 of 9,051 values the same. Read by cause,
+    ten things were this toolkit's, each fixed with a test. Five of the new mapping and operation:
+    the empty string (470 of the differences in one stroke), a list of one null, FHIR's CodeSystem
+    and ValueSet RESOURCES built by a selector taken for System's vocabulary references, a
+    SimpleQuantity written under a key FHIR does not have, and no time zone for a DateTime written
+    without one. Four defects of the ENGINE: (1) an included library's OWN parameter default
+    stands before the main library's (`run.rkt` `linker`, `interp.rkt` `make-rlib #:fallbacks`:
+    WHO's indicator library computed ages at another library's period end); (2) an instance a
+    selector built of a model's class is of its type and of the types it is built on
+    (`representation.rkt` `class-is?`: `FHIRHelpers.ToString` of a `FHIR.canonical { … }` found
+    no overload); (3) `Ratio { numerator: …, denominator: … }` of System is a Ratio value (it was
+    an object that equalled no ratio); (4) two intervals whose CLOSED bound is not there have the
+    same bound there, the type's least or greatest value (`interp/compare.rkt` `interval-equal`:
+    `Interval[null, 5) = Interval[null, 5)` was null; an open one stays unknown). And one of
+    fhirpath: `=` of two dates of different precision is false when a component both have
+    differs (it was empty whatever they held). After: 8,557 the same, and the other 494 each a
+    named difference of ENCODING or of the clock, the engine's own: '' written as null (470), an
+    Interval<Date> as a Period of midnights (15), a Time as `@T10:00` (6), an empty list inside
+    a tuple as a bare part (1), Now() read some seconds apart (2). None is an error here, none
+    under no class (`ecosystem/library-evaluate-test.rkt`). Four cases the engine itself could
+    not evaluate.
+  - **A primitive's own extensions are read** (`Patient.birthDate.extension`; found by the
+    guide's example, which reads a birth time there): the representation's new `scalar-sibling`
+    setting (FHIR's `_name`), the sibling kept beside the scalar's node by identity
+    (`representation.rkt` `sibling-of`, `beside`). It costs nothing measurable: 175-203 µs a
+    patient against 185-201 on `tests/population-bench.rkt`, the two alternated.
+  - **A reader of ELM JSON** (`elm/read.rkt`: `json->elm`, `jsexpr->elm`,
+    `jsexpr->elm-expression`; `tests/elm-read-test.rkt`, 8 s). json.rkt read backwards, clause for
+    clause, and the reference translator's own forms; a node type or an attribute it does not
+    know is `exn:fail:elm-read` naming it — nothing is passed over in silence, and what is (the
+    annotations) is listed in its header. Three laws. Round trip over this translator's own ELM:
+    5,646 statements of 190 libraries and 3,590 suite expressions, `equal?` but for four named
+    cases where json.rkt writes two structs as one shape, the JSON identical when written again,
+    and no suite value changed. The reference's ELM: all 172 files of the three corpora read
+    (4,508 statements). Running from the reference's ELM: the four QI-Core measures over their
+    190 cases, 3,020 definitions, 0 differ from the CQL route (and the same 188 of 190
+    populations). That last law found a defect of the TRANSLATOR: a property of a list of tuples
+    (`(… return all { period: … }).period`) was written as a Property of the list, null for any
+    list; it is the Query the reference writes (`compile-property`).
+  - **A Library held by its ELM alone runs** (`expression.rkt`: a Held has `ast` or, with no
+    `text/cql`, the ELM read; `run.rkt` `elm-linker`). Its definitions are asked by name through
+    the seam and `$evaluate`; its includes are the content's Libraries of those names, each by its
+    CQL or its ELM, else the shipped ones; an include path with a namespace
+    (`<uri>/<name>`, as the reference translator writes one) is the Library at
+    `<uri>/Library/<name>`. No expression is read in such a Library (said), and its definitions
+    carry no CQL types. `tests/elm-library-test.rkt`; and over published content (fhir-examples
+    `ecosystem/library-elm-test.rkt`): the CQL IG's and CDC's 36 Libraries run from their
+    PUBLISHED ELM, with every include held by ELM too, answer the same 534 definitions as from
+    their CQL — no translator of this package in that route.
+  - **The profiles a Library is published under** (fhir-examples
+    `ecosystem/library-profiles-test.rkt`): every computed Library of the 363 against the CQL
+    IG's cql-library, cql-module and elm-json-library and CRMI's computable and shareable Library.
+    Nothing this package writes is an error; all 363 hold one CQL and one ELM content (75 as
+    published); 59 have no error at all against 50 as published (what is left is the published
+    resources' own: a title or description, and WHO's 279 that state `computable` alone while
+    claiming the shareable and publishable profiles). It found two slips in `parameter-type`
+    before anything was committed (`Patient.Contact` and `integer64` as type codes).
+  - Smaller, from the reader's laws: `convert @2014-01-01 to String` is `2014-01-01` (it kept the
+    `@`, which `ToString` did not); json.rkt writes InCodeSystem's code system as `codesystem`
+    (the schema's name; it wrote `valueset`, and both are read).
+  - **Not done, named.** A DataRequirement answered by a store's search (the plan measures it on
+    the MIMIC store first: fhir-examples' CLAUDE.md says where that stands). A CQL library that
+    includes a Library published as ELM alone does not translate (the include's declarations
+    would have to be read from ELM). A `#lang cql` module's registered Library and fhir-server's
+    `.cql` loader still make Libraries with the CQL alone. json.rkt loses a Quantity's trailing
+    zero (`1.50` is written 1.5); the n-ary `In` and the timing `in` answer differently of a null
+    interval (false and null), and the reader tells them apart only by json.rkt's own
+    `resultTypeName`. `current-evaluation-time` given to the second makes `Now()` a
+    second-precision DateTime (the reference's has milliseconds).
+  - Method: (1) the comparison's first tally put an error of MINE in the reference's column
+    until each class was read (a profile run that said "all clean" compared severities as
+    symbols where they are strings: a result too good is a result to check); (2) a guide's
+    content is 16 s to build for WHO and must be built once a guide, not once a Library (a test
+    of 363 Libraries took half an hour before that, one minute after); (3) the reference
+    engine's answer is the reference only where its ENCODING is not the question — the CQL IG's
+    published example and the guide's text decide encoding, the engine decides values.

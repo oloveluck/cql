@@ -1,0 +1,21 @@
+The type mapping example of "Using CQL with FHIR" (hl7.fhir.uv.cql), as published
+================================================================================
+
+  package:  hl7.fhir.uv.cql 2.0.0 (packages.fhir.org; sha1 of the .tgz adf9758ce76280a6a5141cb5020bc2adc8e2f187)
+  fetched:  2026-12-12
+  license:  CC0-1.0 (HL7 implementation guides)
+
+  TypeMappingExample.cql
+      the text/cql content of package/Library-TypeMappingExample.json, decoded: a library with a
+      definition of every CQL type and of FHIR values
+  Parameters-cql-typemappingexampleresult.json
+      package/Parameters-cql-typemappingexampleresult.json: what evaluating that library answers,
+      as the guide's mapping writes it. The Patient and the three Observations the library was
+      evaluated over are in it (its `Patient` and `FHIRObservationListExample` parameters), and
+      are the test's data.
+  Parameters-cql-evaluationresult-example.json
+      package/Parameters-cql-evaluationresult-example.json: a null result
+
+The JSON files hold the package's content element for element, written with FHIR's key order and
+two-space indentation, not byte for byte. tests/evaluate-operation-test.rkt reads them, and names
+the five definitions on which the published result is not what its own library and data give.

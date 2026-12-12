@@ -1,6 +1,7 @@
 #lang scribble/manual
 @(require (for-label racket/base racket/contract
-                     cql/parser/parse cql/compile cql/elm/json cql/interp cql/run cql/measure
+                     cql/parser/parse cql/compile cql/elm/json cql/elm/read cql/interp cql/run cql/measure
+                     cql/operations cql/fhir-values
                      cql/value cql/error cql/model/modelinfo cql/cqm cql/workspace cql/population
                      (only-in fhir/parallel default-workers)))
 
@@ -247,6 +248,54 @@ sets; here, a folder:
 
 Over a server's store, fhir-server serves the same operation
 (@tt{raco fhir-server evaluate-measure}).
+
+@subsection[#:tag "library-operations"]{A library as a FHIR resource: @tt{$evaluate} and @tt{$cql}}
+
+FHIR carries a library as a Library resource: the CQL as one content, the translated ELM as
+another, and a list of what the library takes and answers. Two operations of the guide
+@hyperlink["https://hl7.org/fhir/uv/cql/"]{Using CQL with FHIR} run one. @tt{Library/$evaluate}
+evaluates a Library's definitions for a subject and answers a Parameters resource, a parameter
+for each definition; @tt{$cql} evaluates one expression you write in the call. Both find the
+Library, the libraries it includes, the value sets and the patient's records in the data source:
+
+@racketblock[
+(require fhir/operation fhir/data-source cql/operations)
+(parameterize ([current-data-source (directory->data-source "clinic/")])
+  (apply-operation "Library/$evaluate" #:url "http://example.org/Library/Screening"
+                   #:subject "Patient/ann"
+                   #:expression (list "Latest Value" "Above Threshold")))
+]
+
+The answer, written as FHIR JSON (@racket[write-fhir-json] of @tt{fhir/serialize/fhir-json}):
+
+@verbatim|{
+{
+  "resourceType": "Parameters",
+  "parameter": [
+    {
+      "name": "Latest Value",
+      "valueDecimal": 9.4
+    },
+    {
+      "name": "Above Threshold",
+      "valueBoolean": true
+    }
+  ]
+}
+}|
+
+Leave @tt{#:expression} out and every public definition is answered. A CQL value is written as the
+guide maps it: a list as a parameter that repeats, a tuple as parts, an interval of dates as a
+Period, null as a value with a reason for its absence. A definition that fails holds an
+OperationOutcome in its place, and the others are still answered.
+
+@racketblock[
+(apply-operation "$cql" #:expression "AgeInYearsAt(@2026-01-01) >= 18" #:subject "Patient/ann")
+(code:comment "=> a Parameters resource with one parameter, \"return\": true")
+]
+
+A Library that carries only its ELM (no CQL) runs too: its definitions are asked by name. No
+expression can be read in such a Library, since reading one needs the CQL's translation.
 
 A measure in the cqm-models format (a QDM measure document, as Bonnie, MADiE's QDM side and
 cqm-execution hold it) is computed by @racket[cqm-measure-populations]: proportion, ratio, continuous
@@ -656,6 +705,42 @@ with the proportion score.}
 @defproc[(measurement-period [start string?] [end string?] [offset (or/c exact-integer? #f)]) any/c]{The period as an Interval of DateTimes: whole days, end inclusive.}
 @defproc[(period-offset [s string?]) (or/c exact-integer? #f)]{@racket["2021-01-01T00:00:00-07:00"] gives @racket[-420].}
 @defparam[current-measure-offset minutes exact-integer?]{The evaluation timezone when the period start has no offset. Default 0.}
+
+@subsection[#:style 'unnumbered]{@tt{cql/operations}}
+@defmodule[cql/operations]
+
+@defthing[$evaluate procedure?]{
+@tt{Library/$evaluate} of the guide Using CQL with FHIR, as a @tt{fhir/operation} value, registered
+when the module loads. Applied to a Library, or given @tt{#:url} or @tt{#:library}; with
+@tt{#:subject}, @tt{#:expression} (the definitions to answer), @tt{#:parameters} (a Parameters
+resource: the library's parameters), @tt{#:data} (a Bundle read before the data source),
+@tt{#:useServerData} and @tt{#:includePrivate}. Endpoints and prefetched data are refused, by name.}
+@defthing[$cql procedure?]{
+@tt{$cql} of the same guide: @tt{#:expression} evaluated for @tt{#:subject}, with @tt{#:parameters}
+and each @tt{#:library} given included under its name. A Parameters resource whose one parameter is
+named @tt{return}.}
+
+@subsection[#:style 'unnumbered]{@tt{cql/fhir-values}}
+@defmodule[cql/fhir-values]
+
+@defproc[(value->parameters [name string?] [value any/c] [type any/c #f]) (listof hash?)]{
+A CQL value as the parameters of a Parameters resource, by the guide's mapping. With the value's
+CQL type, the @tt{cqf-cqlType} extension is written where the FHIR form does not say the type.}
+@defproc[(parameters->values [parameters hash?]) hash?]{
+A Parameters resource read back: each name's value, a name that repeats a list.}
+@defproc[(value->fhir-json [value any/c]) list?]{
+A CQL value as FHIR JSON values: a list its items, null nothing.}
+
+@subsection[#:style 'unnumbered]{@tt{cql/elm/read}}
+@defmodule[cql/elm/read]
+
+@deftogether[(
+@defproc[(json->elm [text string?]) elm-library?]
+@defproc[(jsexpr->elm [json jsexpr?]) elm-library?]
+@defproc[(jsexpr->elm-expression [json jsexpr?]) any/c])]{
+ELM JSON read into the structures the engine runs: this package's own, and the reference
+translator's. A node or an attribute the reader does not know is an error that names it; nothing is
+passed over in silence.}
 
 @subsection[#:style 'unnumbered]{@tt{cql/model/modelinfo}}
 @defmodule[cql/model/modelinfo]

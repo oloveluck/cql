@@ -53,6 +53,14 @@
                        (#:resolver procedure? #:valuesets procedure? #:parameters hash?
                         #:offset (or/c exact-integer? #f))
                        (-> procedure? rlib?))]
+  ;; library-elm : the translation a run of this library uses (made once for the library over
+  ;; the same includes; a definition that does not translate raises its error when evaluated)
+  [library-elm (->* (cql-library?) (#:resolver procedure?) elm-library?)]
+  ;; elm-linker : a library given as its ELM over each data given; an include is what the procedure
+  ;; answers for its name and version, else a library the engine ships
+  [elm-linker (->* (elm-library? (-> string? (or/c string? #f) (or/c elm-library? #f)))
+                   (#:valuesets procedure? #:parameters hash? #:offset (or/c exact-integer? #f))
+                   procedure?)]
   [load-runtime-library (->* (cql-library?)
                              (#:resolver procedure? #:data procedure? #:valuesets procedure? #:parameters hash?
                               #:offset (or/c exact-integer? #f))
@@ -150,6 +158,23 @@
         (error 'cql-run "library ~a not found" name)))
   ((linker elm included valuesets params offset) data))
 
+;; elm-linker : elm-library (name version -> elm-library|#f) … -> (Data -> rlib)   a library given as
+;; its ELM (read from a Library's application/elm+json, cql/elm/read), over each data given: each
+;; include is what `included` answers for it — its ELM, read or translated, the same object each
+;; time it is asked — else the library of that name the engine ships
+(define (elm-linker elm included #:valuesets [valuesets (lambda (u) #f)] #:parameters [params (hash)]
+                    #:offset [offset #f])
+  ;; an include's path may be the library's name under its namespace (`<namespace uri>/<name>`, as
+  ;; the reference translator writes it when a namespace is in force): `included` is asked the path
+  ;; as written, the engine's own libraries the name
+  (define (answer i)
+    (define path (elm-include-path i))
+    (define version (elm-include-version i))
+    (or (included path version)
+        (shipped:bundled-elm (last (string-split path "/")) version)
+        (error 'cql-run "library ~a not found" path)))
+  (linker elm answer valuesets params offset))
+
 ;; linker : elm-library (elm-include -> elm-library) valuesets params offset -> (Data -> rlib)
 ;; the library's runtime library over each data given: each include's alias bound to the runtime
 ;; library of what answers it, every translated library made once a link (by its own name and
@@ -157,16 +182,17 @@
 ;; once for every link.
 ;; offset: the evaluation request's timezone offset in minutes (DateTimes written without one take it)
 (define (linker main included valuesets params offset)
-  ;; the main library's parameter defaults apply to the libraries it includes, the way a measure
-  ;; evaluator passes the evaluation's parameters to every library (an include often declares
-  ;; "Measurement Period" without a default)
+  ;; a parameter of an included library that the evaluation gives no value and that has no default
+  ;; of its own takes the main library's default of that name, the way a measure evaluator passes
+  ;; the evaluation's parameters to every library (an include often declares "Measurement Period"
+  ;; without a default). An include's OWN default stands before the main library's: a default is
+  ;; the library's word for "no value was given", which another library's default is not.
   (define main-defaults
     (parameterize ([current-evaluation-offset offset])
       (for/hash ([p (in-list (elm-library-parameters main))]
                  #:when (elm-parameter-def-default p)
                  #:unless (hash-has-key? params (elm-parameter-def-name p)))
         (values (elm-parameter-def-name p) (eval-elm (elm-parameter-def-default p) (make-ienv))))))
-  (define all-params (for/fold ([h params]) ([(k v) (in-hash main-defaults)]) (hash-set h k v)))
   (define answers (make-hasheq))                   ; elm-include -> elm-library
   (define (answer i) (hash-ref! answers i (lambda () (included i))))
   (define vocabularies (make-hash))                ; shared by every runtime over `valuesets`
@@ -190,7 +216,7 @@
                    (make-rlib elm
                               (for/hash ([i (in-list (elm-library-includes elm))] [rl (in-list included)])
                                 (values (elm-include-local-id i) rl))
-                              rt all-params #:included included))))
+                              rt params #:included included #:fallbacks main-defaults))))
     (build main)))
 
 ;; include-closure : resolver -> (cql-library -> (listof cql-library|#f))   what a library's
@@ -226,6 +252,8 @@
           [else (define elm (translate* ast))
                 (hash-set! compiled-libraries ast (translation elm includes))
                 elm])))
+
+(define (library-elm lib #:resolver [resolver (lambda (n v) #f)]) ((translator resolver) lib))
 
 ;; library-translation : cql-library dir|#f [resolver] -> (values (listof Included) (listof path))
 ;; every include the library reaches (its own, and those of what they resolve to), each (name,
