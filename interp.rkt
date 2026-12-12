@@ -25,7 +25,7 @@
 
 (require racket/match racket/runtime-path (for-syntax racket/base)
          racket/contract
-         (only-in racket/list take drop last append-map argmax)
+         (only-in racket/list take drop last append-map argmax remove-duplicates)
          (only-in racket/string string-split)
          "elm/ast.rkt"
          "value.rkt"
@@ -58,6 +58,11 @@
           [generic-codes (-> model-node? string? (listof cql-code?))]
           [run-library (-> elm-library? hash?)]     ; def-name(string) -> interpreted CqlValue
           [make-ienv   (->* () (#:defs hash? #:operands hash?) ienv?)]
+          ;; coded-data : a Data that also answers a class's records by the codes at a property
+          ;; (type property codes [model] -> records | #f: a superset of the matches, or not answered)
+          [coded-data  (-> procedure? procedure? coded-data?)]
+          [coded-data? (-> any/c boolean?)]
+          [current-data-reading (parameter/c (or/c #f procedure?))]
           [make-rlib   (->* (elm-library? hash? (or/c runtime? #f) hash?) (#:included (or/c #f (listof rlib?)) #:fallbacks hash?) rlib?)]
           [rlib-value  (-> rlib? string? cql-value?)]
           ;; rlib-eval : one ELM expression in a library's context (its definitions, functions,
@@ -117,7 +122,23 @@
 ;; `now` is the evaluation's Now(): read once, so every library of one evaluation sees the same moment
 ;; (CQL: Now() is the time the evaluation request started)
 (define (runtime data valueset offset #:vocabularies [vocabularies (make-hash)])
-  (make-runtime-struct data valueset offset (make-hash) (make-hash) vocabularies (current-moment)))
+  (define reading (current-data-reading))
+  (make-runtime-struct (if reading (reading data) data) valueset offset (make-hash) (make-hash) vocabularies (current-moment)))
+
+;; A Data is (type [model] -> records): a class's records. A CodedData is a Data that also answers
+;; the records of a class that hold one of some codes at a property, where asking that is cheaper
+;; than every record of the class (a store, by its index: one patient may hold tens of thousands
+;; of observations and a retrieve name one code):
+;;   coded : type-name property (listof code) -> records | #f
+;;           every record of the class with one of the codes — in any system — at the property, and
+;;           possibly others (the retrieve filters what comes back as it filters a class's
+;;           records); #f: not answered, and the class is read. Like a Data it may take the model
+;;           as a last argument.
+(struct coded-data (all coded) #:property prop:procedure (struct-field-index all))
+;; current-data-reading : (parameter (or #f (Data -> Data)))   what a runtime's data is read through
+;; when the runtime is made (tests/coded-data-test.rkt reads the corpora's data as CodedData, to
+;; hold a retrieve asked by code to the retrieve that reads the class)
+(define current-data-reading (make-parameter #f))
 
 ;; runtime-resources : Runtime model type-name -> (listof ModelNode)   the data's records of a class,
 ;; read as the model's nodes. The data is asked for the class's name and the model (a source that
@@ -1017,23 +1038,69 @@
   (define rt (or (ienv-rt env) (fail "a retrieve needs a data source")))
   (define-values (m type) (retrieve-class (elm-retrieve-data-type r) env))
   (define plan (retrieve-plan r m type))
-  (define all (runtime-resources rt m type (rplan-class plan)))
   (cond
-    [(not want) all]
+    [(not want) (runtime-resources rt m type (rplan-class plan))]
     [else
      (define w (want))                                     ; evaluated whatever the data: its error is raised
+     (define by-value-set (and (equal? (elm-retrieve-code-comparator r) "~") (cql-obj? w) (obj-field w 'id)
+                               (rplan-value-sets plan)))
      (cond
-       [(null? all) '()]                                   ; no record of the class: nothing to filter
-       [(not (rplan-codes plan)) (fail (format "a retrieve of ~a with codes names no code property" type))]
+       [(and (not by-value-set) (rplan-codes plan) (asked-by-code rt plan r m type w env)) => values]
        [else
-        (define by-value-set (and (equal? (elm-retrieve-code-comparator r) "~") (cql-obj? w) (obj-field w 'id)
-                                  (rplan-value-sets plan)))
-        (if by-value-set
-            ;; the profile maps a ValueSet at the code property (QI-Core's NotDone profiles: the value set
-            ;; the action was not done for): `~` a ValueSet holds when the mapped value set is that one
-            (runtime-retrieve rt (rplan-mapped-key plan) w
-                              (lambda () (filter (lambda (n) (member (obj-field w 'id) (by-value-set n))) all)))
-            (runtime-retrieve rt (rplan-codes-key plan) w (lambda () (code-filtered rt plan w env all))))])]))
+        (define all (runtime-resources rt m type (rplan-class plan)))
+        (cond
+          [(null? all) '()]                                ; no record of the class: nothing to filter
+          [(not (rplan-codes plan)) (fail (format "a retrieve of ~a with codes names no code property" type))]
+          [by-value-set
+           ;; the profile maps a ValueSet at the code property (QI-Core's NotDone profiles: the value set
+           ;; the action was not done for): `~` a ValueSet holds when the mapped value set is that one
+           (runtime-retrieve rt (rplan-mapped-key plan) w
+                             (lambda () (filter (lambda (n) (member (obj-field w 'id) (by-value-set n))) all)))]
+          [else (runtime-retrieve rt (rplan-codes-key plan) w (lambda () (code-filtered rt plan w env all)))])])]))
+
+;; asked-by-code : Runtime RetrievePlan elm-retrieve model type codes-value env -> records | #f
+;; the retrieve answered by asking the data for the records that hold its codes, where the data
+;; answers so (a CodedData) and the class has not been read yet (once it has, filtering it costs
+;; less than asking). What comes back is filtered as a class's records are, so the answer is the
+;; one reading the class gives; #f: not asked or not answered, and the class is read.
+(define (asked-by-code rt plan r m type w env)
+  (define data (runtime-data rt))
+  (cond
+    [(not (coded-data? data)) #f]
+    [(hash-has-key? (runtime-typed rt) (rplan-class plan)) #f]
+    [else
+     (define cache (hash-ref! (runtime-retrieves rt) (rplan-codes-key plan) make-hasheq))
+     (or (hash-ref cache w #f)
+         (let* ([codes (asked-codes rt w)]
+                [coded (coded-data-coded data)]
+                [records (and codes (if (procedure-arity-includes? coded 4)
+                                        (coded type (elm-retrieve-code-property r) codes m)
+                                        (coded type (elm-retrieve-code-property r) codes)))])
+           (and records
+                (let* ([qualified (string-append (model-name m) "." type)]
+                       [matches? (code-matcher w env)]
+                       [read (rplan-codes plan)]
+                       [answer (for*/list ([x (in-list records)]
+                                           [n (in-value (record->node m x qualified))]
+                                           #:when (matches? (read n)))
+                                 n)])
+                  (hash-set! cache w answer)
+                  answer))))]))
+;; asked-codes : Runtime codes-value -> (listof String) | #f   the codes a record must hold one of
+;; to match: a value set's members' (#f when it is not available — the retrieve says so when it
+;; filters — or holds more than a search would take), or the codes given
+(define most-asked-codes 500)
+(define (asked-codes rt w)
+  (cond
+    [(cql-obj? w)
+     (define url (obj-field w 'id))
+     (define v (and (string? url) (runtime-vocabulary rt url)))
+     (and v (<= (hash-count (vocabulary-members v)) most-asked-codes)
+          (remove-duplicates (for/list ([k (in-hash-keys (vocabulary-members v))]) (cdr k))))]
+    [(list? w)
+     (define codes (for*/list ([x (in-list w)] [c (in-list (node-codes x))]) (cql-code-code c)))
+     (and (pair? codes) (andmap string? codes) (remove-duplicates codes))]
+    [else #f]))
 
 ;; A RetrievePlan is what a retrieve node asks of a model's class, worked out once per node (and
 ;; again only if the node meets another model or class): the Keys of its answers in a runtime's

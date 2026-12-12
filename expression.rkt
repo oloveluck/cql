@@ -46,7 +46,7 @@
          (only-in "elm/read.rkt" json->elm exn:fail:elm-read?)
          (only-in "library.rkt" computable-library)
          (only-in "requirements.rkt" library-terminology)
-         (only-in "interp.rkt" eval-elm make-ienv rlib-eval)
+         (only-in "interp.rkt" eval-elm make-ienv rlib-eval coded-data)
          (only-in "value.rkt" current-evaluation-offset)
          (only-in "error.rkt" cql-error-string cql-error?)
          (only-in "run.rkt" caching-resolver library-linker valuesets->terminology bundled-library rlib-value truthy?
@@ -279,7 +279,13 @@
     [else
      (define pid (context-subject-id ctx))
      (define cache (make-hash))
-     (lambda (type) (hash-ref! cache type (lambda () ((data-source-of-patient ds) type pid))))]))
+     (define (all type) (hash-ref! cache type (lambda () ((data-source-of-patient ds) type pid))))
+     ;; a source that answers a patient's records by code (a store, by its index) is asked so by a
+     ;; retrieve that names codes
+     (define coded (data-source-coded ds))
+     (if coded
+         (coded-data all (lambda (type property codes) (coded type pid property codes)))
+         all)]))
 
 ;; runtime-of : Held Context -> rlib   the library linked over this evaluation's records, once
 (define (runtime-of h ctx)

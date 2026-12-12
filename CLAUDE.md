@@ -1580,8 +1580,34 @@ operators, `if`/`case`. Layers:
   - Smaller, from the reader's laws: `convert @2014-01-01 to String` is `2014-01-01` (it kept the
     `@`, which `ToString` did not); json.rkt writes InCodeSystem's code system as `codesystem`
     (the schema's name; it wrote `valueset`, and both are read).
-  - **Not done, named.** A DataRequirement answered by a store's search (the plan measures it on
-    the MIMIC store first: fhir-examples' CLAUDE.md says where that stands). A CQL library that
+  - **A retrieve that names codes asks the data for them** (the plan's "a DataRequirement answered
+    by the store"; `interp.rkt` `coded-data`, `asked-by-code`, `asked-codes`). A Data may also
+    answer "the records of this class that hold one of these codes at this property, and possibly
+    others". A retrieve with a code filter asks it, when the class has not been read yet in the
+    evaluation, and filters what comes back exactly as it filters a class's records: the answer
+    is the one reading the class gives, in the records' order. A record's coding with no system
+    holds the code in any system, so the data is asked by the codes alone. A value set that is
+    not available, or of more than 500 codes, is not asked. The seam (`expression.rkt`
+    `subject-data`) asks a data source that offers it (the foundation's `data-source-coded`):
+    fhir-server's store, by its token index and the patient parameter, where the patient holds
+    more than 2,000 resources of the type.
+    Measured FIRST, on the MIMIC-IV demo store (928,935 resources, loaded here in 2 min 2 s):
+    reading the 48,554 Observations of one patient takes 1.3 to 1.6 s, those of one code 50 to
+    200 ms. After: `Library/$evaluate` of a library with two coded retrieves for that patient
+    1.3-2.1 s -> 0.21-0.26 s, the same answers; all 100 patients under a library of TWELVE coded
+    retrieves of one type (the case that favours reading the class once) 22.8-23.7 s -> 13.4-14.0
+    s of CPU, and 14.2-14.9 s when every retrieve is a search whatever the patient holds: hence
+    the threshold.
+    Held: `tests/coded-data-test.rkt` reads the corpora's data as CodedData three ways (the
+    records that hold a code anywhere; every record; never answered): 2,051 eCQM definitions and
+    190 QI-Core cases the same as read whole, 1,606 retrieves answered by code; and a constructed
+    patient (the order, a coding with no system, the class read between two retrieves, a value
+    set that is not there). fhir-server's `tests/coded-source-test.rkt` holds the store's answer
+    to `of-patient` filtered, and `Library/$evaluate` over a store with the threshold at 0 and
+    out of reach.
+  - **Not done, named.** A retrieve's DATE is not asked of the data (CQL states it in a `where`,
+    not in the retrieve: asking it means reading the query's condition), nor a value set of more
+    than 500 codes (`code:in` would need the store to hold the expansion). A CQL library that
     includes a Library published as ELM alone does not translate (the include's declarations
     would have to be read from ELM). A `#lang cql` module's registered Library and fhir-server's
     `.cql` loader still make Libraries with the CQL alone. json.rkt loses a Quantity's trailing
