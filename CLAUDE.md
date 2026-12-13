@@ -1759,3 +1759,14 @@ operators, `if`/`case`. Layers:
   escaped every `exn:fail?` handler of the operation that asked it and ended the process.
   `prepared` wraps the run: a `cql-error` is an `exn:fail:expression` of kind `cannot-run` with
   the engine's words. `tests/expression-test.rkt`.
+
+- **A choice member that is a profile of a datatype is read under the datatype's key** (2026-12-13;
+  found calling CDC's opioid rules through CDS Hooks: fhir-examples' `ecosystem/hooks.rkt`). FHIR's
+  `Dosage.doseAndRate.dose[x]` is a Range or a SimpleQuantity, and FHIR JSON writes the second as
+  `doseQuantity`; `choice-keys` made the key from the member's own name (`doseSimpleQuantity`),
+  which no resource holds. Every dose read as null — and CDC's morphine-equivalent calculation with
+  it — in every corpus here without a word (none computes from a dose). The representation says it
+  (`model/fhir-4.0.1.representation.rktd`, `choice-suffixes`: `FHIR.SimpleQuantity` is written
+  `Quantity`; the model's eight such choices, R5's and R6's models through the same file).
+  `tests/choice-profile-key-test.rkt` (fails without the line).
+

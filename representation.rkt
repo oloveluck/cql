@@ -701,7 +701,8 @@
   (check-true (node-is? visit "{http://example.org/clinic}Visit"))
   ;; FHIR, through the same machinery: its representation is the declaration beside its model
   (define fhir (find-model "FHIR" "4.0.1"))
-  (check-equal? (model-representation fhir) (representation 'resourceType 'suffixed "value" 'typed cql-shapes (hash) #f (hash) #f '() "_"))
+  (check-equal? (model-representation fhir) (representation 'resourceType 'suffixed "value" 'typed cql-shapes
+                                                            (hash "FHIR.SimpleQuantity" '("Quantity")) #f (hash) #f '() "_"))
   (define obs (record->node fhir (hasheq 'resourceType "Observation" 'status "final"
                                          'code (hasheq 'coding (list (hasheq 'system "http://loinc.org" 'code "1-1")))
                                          'valueQuantity (hasheq 'value 7.5 'unit "%")

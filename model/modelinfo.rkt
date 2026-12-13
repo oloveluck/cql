@@ -483,7 +483,8 @@
   (define ext (form->model '(model "Ext" "http://example.org/ext" "1.0" (required ("FHIR" "4.0.1")) (patient "FHIR.Patient" "birthDate.value")
                                    (types (type "Ext.Visit" "FHIR.Encounter" #f "Visit" "type" #t (("note" "System.String" "%parent.text")) () ()))
                                    (conversions) (contexts))))
-  (check-equal? (model-representation-settings m) '((type-key . resourceType) (choice . suffixed) (scalar-element . "value") (reference . typed) (scalar-sibling . "_")))
+  (check-equal? (model-representation-settings m) '((type-key . resourceType) (choice . suffixed) (scalar-element . "value") (reference . typed) (scalar-sibling . "_")
+                                                      (choice-suffixes ("FHIR.SimpleQuantity" "Quantity"))))
   (check-equal? (model-element-type ext "Ext.Visit" "status") "FHIR.EncounterStatus")     ; inherited from FHIR
   (check-equal? (model-element-target ext "Ext.Visit" "note") "%parent.text")
   (check-true (model-subtype? ext "Ext.Visit" "FHIR.Resource"))
