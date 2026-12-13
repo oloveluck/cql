@@ -37,9 +37,24 @@
 
 (require racket/contract racket/list racket/match racket/string
          (only-in fhir/kernel/extension-definition extension-value extension-json)
+         "guides/cqfm/codes.rkt"
          (only-in "guides/cqfm/extensions.rkt" ext:cqfm-scoring ext:cqfm-populationBasis ext:cqfm-aggregateMethod
                   ext:cqfm-criteriaReference ext:cqf-criteriaReference)
          (only-in "value.rkt" cql-null? model-node? model-node-data))
+
+;; the population codes this arithmetic is written in: each a code of FHIR's measure-population
+;; value set (generated: guides/cqfm/codes.rkt; a code the set lacks does not compile)
+(define pop:initial-population (code:measure-population "initial-population"))
+(define pop:numerator (code:measure-population "numerator"))
+(define pop:numerator-exclusion (code:measure-population "numerator-exclusion"))
+(define pop:denominator (code:measure-population "denominator"))
+(define pop:denominator-exclusion (code:measure-population "denominator-exclusion"))
+(define pop:denominator-exception (code:measure-population "denominator-exception"))
+(define pop:measure-population (code:measure-population "measure-population"))
+(define pop:measure-population-exclusion (code:measure-population "measure-population-exclusion"))
+(define pop:measure-observation (code:measure-population "measure-observation"))
+(provide pop:initial-population pop:numerator pop:numerator-exclusion pop:denominator pop:denominator-exclusion
+         pop:denominator-exception pop:measure-population pop:measure-population-exclusion pop:measure-observation)
 
 (provide
  (struct-out group-def) (struct-out pop-def) (struct-out obs-def) (struct-out strat-def)
@@ -102,7 +117,7 @@
     (define basis (let ([b (or (extension-value g basis-extension) measure-basis)])
                     (if (or (not b) (equal? b "boolean")) 'boolean b)))
     (define-values (observed plain)
-      (partition (lambda (p) (equal? (population-code p) "measure-observation"))
+      (partition (lambda (p) (equal? (population-code p) pop:measure-observation))
                  (filter (lambda (p) (stated? (hash-ref p 'criteria #f))) (hash-ref g 'population '()))))
     (define populations
       (for/list ([p (in-list plain)])
@@ -113,7 +128,7 @@
         (obs-def p (hash-ref p 'id #f) (with-language (hash-ref p 'criteria))
                  (or (criteria-reference p)
                      ;; a continuous variable observes the measure population
-                     (for/first ([q (in-list populations)] #:when (equal? (pop-def-code q) "measure-population")) (pop-def-id q)))
+                     (for/first ([q (in-list populations)] #:when (equal? (pop-def-code q) pop:measure-population)) (pop-def-id q)))
                  (string-downcase (or (extension-value p aggregate-extension) "sum")))))
     (define stratifiers
       (for/list ([s (in-list (hash-ref g 'stratifier '()))]
@@ -151,8 +166,8 @@
 (define (less a b) (filter (lambda (x) (not (in? x b))) a))
 
 ;; exclusion-of : what is taken out of a population before it is observed or scored
-(define exclusion-of (hash "denominator" "denominator-exclusion" "numerator" "numerator-exclusion"
-                           "measure-population" "measure-population-exclusion"))
+(define exclusion-of (hash pop:denominator pop:denominator-exclusion pop:numerator pop:numerator-exclusion
+                           pop:measure-population pop:measure-population-exclusion))
 
 ;; related : GroupDef (PopDef -> Members) -> (PopDef -> Members)   each population's members as the
 ;; scoring type's formulas relate them (3.12 to 3.15), by the criteria's own members
@@ -164,7 +179,7 @@
   (define (initial p)
     (define named (and p (pop-def-reference p)
                        (for/first ([q (in-list pops)] #:when (equal? (pop-def-id q) (pop-def-reference p))) q)))
-    (define ip (or (and named (equal? (pop-def-code named) "initial-population") named) (coded "initial-population")))
+    (define ip (or (and named (equal? (pop-def-code named) pop:initial-population) named) (coded pop:initial-population)))
     (if ip (raw ip) '()))
   ;; within : candidates code -> Members   the criteria's members among the candidates; with no
   ;; candidate the criteria are not asked (a population is identified among the cases the one it
@@ -173,24 +188,24 @@
   (define table
     (match (group-def-scoring g)
       ["continuous-variable"
-       (define mp (within (initial (coded "measure-population")) "measure-population"))
-       (hash "measure-population" mp "measure-population-exclusion" (within mp "measure-population-exclusion"))]
+       (define mp (within (initial (coded pop:measure-population)) pop:measure-population))
+       (hash pop:measure-population mp pop:measure-population-exclusion (within mp pop:measure-population-exclusion))]
       ["ratio"
-       (define den (within (initial (coded "denominator")) "denominator"))
-       (define num (within (initial (coded "numerator")) "numerator"))
-       (hash "denominator" den "denominator-exclusion" (within den "denominator-exclusion")
-             "numerator" num "numerator-exclusion" (within num "numerator-exclusion"))]
+       (define den (within (initial (coded pop:denominator)) pop:denominator))
+       (define num (within (initial (coded pop:numerator)) pop:numerator))
+       (hash pop:denominator den pop:denominator-exclusion (within den pop:denominator-exclusion)
+             pop:numerator num pop:numerator-exclusion (within num pop:numerator-exclusion))]
       ["cohort" (hash)]
       [_
        (define ip (initial #f))
-       (define den (if (coded "denominator") (within ip "denominator") ip))
-       (define denex (within den "denominator-exclusion"))
-       (define num (within (less den denex) "numerator"))
-       (hash "denominator" den "denominator-exclusion" denex "numerator" num
-             "numerator-exclusion" (within num "numerator-exclusion")
-             "denominator-exception" (within (less (less den denex) num) "denominator-exception"))]))
+       (define den (if (coded pop:denominator) (within ip pop:denominator) ip))
+       (define denex (within den pop:denominator-exclusion))
+       (define num (within (less den denex) pop:numerator))
+       (hash pop:denominator den pop:denominator-exclusion denex pop:numerator num
+             pop:numerator-exclusion (within num pop:numerator-exclusion)
+             pop:denominator-exception (within (less (less den denex) num) pop:denominator-exception))]))
   (lambda (p)
-    (cond [(equal? (pop-def-code p) "initial-population") (raw p)]
+    (cond [(equal? (pop-def-code p) pop:initial-population) (raw p)]
           [else (hash-ref table (pop-def-code p) (lambda () (raw p)))])))
 
 ;; ---- one subject ------------------------------------------------------------------------------------
@@ -290,17 +305,17 @@
     (and operator (pair? (cdr o+vs)) (aggregate operator (cdr o+vs))))
   (match (group-def-scoring g)
     ["proportion"
-     (define d (- (n "denominator") (n "denominator-exclusion") (n "denominator-exception")))
-     (and (declared? "numerator") (> d 0) (/ (- (n "numerator") (n "numerator-exclusion")) d))]
+     (define d (- (n pop:denominator) (n pop:denominator-exclusion) (n pop:denominator-exception)))
+     (and (declared? pop:numerator) (> d 0) (/ (- (n pop:numerator) (n pop:numerator-exclusion)) d))]
     ["ratio"
-     (define num (observed-of "numerator"))
-     (define den (observed-of "denominator"))
+     (define num (observed-of pop:numerator))
+     (define den (observed-of pop:denominator))
      (cond [(and num den)
             (let ([a (aggregated num)] [b (aggregated den)])
               (and a b (aggregate "Divide" (list a b))))]
            [else
-            (define d (- (n "denominator") (n "denominator-exclusion")))
-            (and (> d 0) (/ (- (n "numerator") (n "numerator-exclusion")) d))])]
+            (define d (- (n pop:denominator) (n pop:denominator-exclusion)))
+            (and (> d 0) (/ (- (n pop:numerator) (n pop:numerator-exclusion)) d))])]
     ["continuous-variable"
      (define o (and (pair? (group-def-observations g)) (cons (car (group-def-observations g)) (car (tally-values t)))))
      (and o (aggregated o))]

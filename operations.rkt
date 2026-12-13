@@ -27,6 +27,7 @@
 
 (require racket/list racket/match racket/string
          (only-in "guides/cql/operations.rkt" evaluate-definition cql-definition)
+         (only-in "guides/cql/codes.rkt" code:issue-type code:issue-severity)
          fhir/operation fhir/context fhir/data-source fhir/expression
          (only-in fhirpath/decimal fp-decimal?)
          (only-in fhirpath/value fp-long? fp-quantity?)
@@ -48,7 +49,7 @@
 (define unheld '("prefetchData" "dataEndpoint" "contentEndpoint" "terminologyEndpoint"))
 (define (refuse-unheld! code in)
   (for ([name (in-list unheld)] #:when (pair? (hash-ref in name '())))
-    (operation-error "not-supported" "$~a: `~a` is not supported: give the data as `data` (a Bundle), or have it in the data source" code name)))
+    (operation-error (code:issue-type "not-supported") "$~a: `~a` is not supported: give the data as `data` (a Bundle), or have it in the data source" code name)))
 
 ;; evaluation-data : Inputs -> DataSource   `data` first, then the data source unless told not to
 (define (evaluation-data in)
@@ -77,7 +78,7 @@
           (append* (for/list ([r (in-list results)])
                      (match-define (list name value type) r)
                      (if (exn? value)
-                         (list (hasheq 'name name 'resource (outcome "error" "exception" (exn-message value))))
+                         (list (hasheq 'name name 'resource (outcome (code:issue-severity "error") (code:issue-type "exception") (exn-message value))))
                          (value->parameters name value type))))))
 
 ;; refused : thunk code -> value   what the seam refuses (a Library that is not there, a name it
@@ -85,7 +86,7 @@
 (define (refused code thunk)
   (with-handlers ([exn:fail:expression?
                    (lambda (e)
-                     (operation-error (case (exn:fail:expression-kind e) [(no-library no-definition) "not-found"] [else "invalid"])
+                     (operation-error (case (exn:fail:expression-kind e) [(no-library no-definition) (code:issue-type "not-found")] [else (code:issue-type "invalid")])
                                       "$~a: ~a" code (exn-message e)))])
     ;; a DateTime written without a time zone takes the evaluation's: the caller's
     ;; (`current-evaluation-offset`), else UTC, as a server with no zone of its own answers
@@ -101,11 +102,11 @@
      (define given (or subject (input in "library")))
      (define url (input in "url"))
      (when (and (hash? (input in "library")) url)
-       (operation-error "invalid" "$evaluate: give `url` or `library`, not both"))
+       (operation-error (code:issue-type "invalid") "$evaluate: give `url` or `library`, not both"))
      (define key (cond [(hash? given) (or (hash-ref given 'url #f) (hash-ref given 'name #f)
-                                          (operation-error "invalid" "$evaluate: the Library given has neither a url nor a name"))]
+                                          (operation-error (code:issue-type "invalid") "$evaluate: the Library given has neither a url nor a name"))]
                        [(string? url) url]
-                       [else (operation-error "invalid" "$evaluate: name the Library: apply it to one, or give `url` or `library`")]))
+                       [else (operation-error (code:issue-type "invalid") "$evaluate: name the Library: apply it to one, or give `url` or `library`")]))
      (define ctx (evaluation-context in (if (hash? given) (list given) '())))
      (define names (let ([ns (hash-ref in "expression" '())]) (and (pair? ns) ns)))
      (refused "evaluate"
@@ -152,8 +153,8 @@
                      (or (part "name" 'valueString) (hash-ref l 'name #f)))]
             [else (values #f #f)]))
     (define lib (and (string? url) (context-definition ctx "Library" url)))
-    (unless lib (operation-error "not-found" "$cql: Library ~a is not in the data source" (or url "(no url)")))
-    (define name (or (hash-ref lib 'name #f) (operation-error "invalid" "$cql: Library ~a has no name" url)))
+    (unless lib (operation-error (code:issue-type "not-found") "$cql: Library ~a is not in the data source" (or url "(no url)")))
+    (define name (or (hash-ref lib 'name #f) (operation-error (code:issue-type "invalid") "$cql: Library ~a has no name" url)))
     (list name (hash-ref lib 'version #f) (or alias name))))
 
 (define adhoc-base "urn:cql-operation")
@@ -179,7 +180,7 @@
    cql-definition
    (lambda (in _subject)
      (refuse-unheld! "cql" in)
-     (define text (or (input in "expression") (operation-error "invalid" "$cql: `expression` is required")))
+     (define text (or (input in "expression") (operation-error (code:issue-type "invalid") "$cql: `expression` is required")))
      (define outer (evaluation-context in '()))
      (define library (cql->library (expression-library text in outer) #:library-base adhoc-base))
      (define ctx (context-with outer #:content (layered-data-source (resources->data-source (list library)) (context-content outer))))
@@ -188,10 +189,10 @@
               (lambda ()
                 (define problems (library-problems ctx key))
                 (when (pair? problems)
-                  (operation-error "invalid" "$cql: ~a" (regexp-replace #rx"^in define \"return\": " (car problems) "")))
+                  (operation-error (code:issue-type "invalid") "$cql: ~a" (regexp-replace #rx"^in define \"return\": " (car problems) "")))
                 (define result (car (library-results ctx key #:names '("return"))))
                 (when (exn? (second result))
-                  (operation-error "exception" "$cql: ~a" (exn-message (second result))))
+                  (operation-error (code:issue-type "exception") "$cql: ~a" (exn-message (second result))))
                 (results->parameters (list result)))))))
 
 (register-operation! $evaluate)

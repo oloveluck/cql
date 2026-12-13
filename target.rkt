@@ -37,7 +37,10 @@
                 ;; written on a Quantity whose decimal would lose digits as a JSON number (the
                 ;; guide's mapping of CQL values is silent there: fhir-values.rkt)
                 '("http://hl7.org/fhir/StructureDefinition/quantity-precision")
-                check))
+                check
+                ;; the codes of an OperationOutcome the two operations answer with
+                #:codes '("http://hl7.org/fhir/ValueSet/issue-type"
+                          "http://hl7.org/fhir/ValueSet/issue-severity")))
 
 (define target-quality-measures
   (guide-target 'quality-measures (in-spec "hl7.fhir.us.cqfmeasures-5.0.0.tgz") "hl7.fhir.us.cqfmeasures" bases
@@ -48,7 +51,20 @@
                 ;; defines (scoring.rkt reads either)
                 '("http://hl7.org/fhir/StructureDefinition/cqf-measureInfo"
                   "http://hl7.org/fhir/StructureDefinition/cqf-criteriaReference")
-                check))
+                check
+                ;; the codes a report, a requirements Library and a gaps document are written with
+                #:codes '("http://hl7.org/fhir/ValueSet/measure-report-type"
+                          "http://hl7.org/fhir/ValueSet/measure-report-status"
+                          "http://hl7.org/fhir/ValueSet/measure-population"
+                          "http://hl7.org/fhir/ValueSet/observation-status"
+                          "http://hl7.org/fhir/ValueSet/list-status"
+                          "http://hl7.org/fhir/ValueSet/list-mode"
+                          "http://hl7.org/fhir/ValueSet/composition-status"
+                          "http://hl7.org/fhir/ValueSet/publication-status"
+                          "http://hl7.org/fhir/ValueSet/library-type"
+                          "http://hl7.org/fhir/ValueSet/bundle-type"
+                          "http://hl7.org/fhir/ValueSet/issue-type"
+                          "http://hl7.org/fhir/ValueSet/issue-severity")))
 
 (define targets (list target-cql-guide target-quality-measures))
 

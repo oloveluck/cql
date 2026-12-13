@@ -1770,3 +1770,19 @@ operators, `if`/`case`. Layers:
   `Quantity`; the model's eight such choices, R5's and R6's models through the same file).
   `tests/choice-profile-key-test.rkt` (fails without the line).
 
+- **Codes from the guides' code sets, not typed** (2026-12-13; the fhir repository's CLAUDE.md, "The
+  rule: everything is spec driven" and "Spec driven, all of it"). `target.rkt`'s two targets name
+  the value sets the code writes codes of (`#:codes`), and `racket -l cql/target` generates
+  `guides/cqfm/codes.rkt` (15 sets: a measure's population codes, report types and statuses, an
+  Observation's, a List's, a Composition's and a Library's, a Bundle's type, issue types and
+  severities) and `guides/cql/codes.rkt` (issue types and severities). measure.rkt, scoring.rkt
+  and operations.rkt write a code as `(code:<set> "x")`, which does not compile when the set
+  lacks it; scoring.rkt's nine population codes are constants made so (`pop:numerator`,
+  `pop:denominator-exclusion`, … — provided, and measure.rkt reads them).
+  `tests/spec-driven-test.rkt` (the foundation's `fhir/kernel/spec-driven`) reads the three
+  modules' sources and fails on a published url or a code of those sets typed as text; its listed
+  exceptions: `subject-list` (the operation's own `reportType` word), the v3-ActCode system url
+  (CAREGAP is not in the R4 core package's copy of that code system, and no terminology package
+  is vendored), and `boolean` as a population basis (a type's name). No answer changed: the
+  measure and Library operation tests, the guides' generated-tree test and every floor are where
+  they were.

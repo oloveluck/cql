@@ -36,6 +36,7 @@
                   collect-data-definition care-gaps-definition)
          (only-in fhir/kernel/extension-definition extension-json/parts)
          (only-in "guides/cqfm/extensions.rkt" ext:cqf-measureInfo)
+         "guides/cqfm/codes.rkt" (only-in fhir/kernel/code-set coding-of code-system-of)
          (only-in net/base64 base64-decode)
          (only-in racket/random crypto-random-bytes)
          (only-in "requirements.rkt" effective-requirements)
@@ -239,7 +240,6 @@
 ;; Observation — its code the supplementalData's, its value a CodeableConcept (a code or concept as
 ;; its codings, anything else as text, as a stratum's value is written), FHIR's cqf-measureInfo
 ;; saying the Measure and which supplementalData — each named among `evaluatedResource`.
-(define population-system "http://terminology.hl7.org/CodeSystem/measure-population")
 (define (measure-report measure groups totals start end #:type [type "population"] #:subject [subject #f]
                         #:supplemental [supplemental '()])
   (define measure-url (or (hash-ref measure 'url #f) (string-append "Measure/" (hash-ref measure 'id ""))))
@@ -247,14 +247,14 @@
     (for*/list ([(of i) (in-indexed supplemental)] [(v k) (in-indexed (cdr of))])
       (define sd (car of))
       (define name (or (hash-ref sd 'id #f) (hash-ref (hash-ref sd 'criteria (hasheq)) 'expression #f) (format "~a" (add1 i))))
-      (hasheq 'resourceType "Observation" 'id (format "sde-~a-~a" (add1 i) (add1 k)) 'status "final"
+      (hasheq 'resourceType "Observation" 'id (format "sde-~a-~a" (add1 i) (add1 k)) 'status (code:observation-status "final")
               'extension (list (extension-json/parts ext:cqf-measureInfo
                                                      (list (cons "measure" measure-url) (cons "populationId" name))))
               'code (hash-ref sd 'code (hasheq 'text name))
               'valueCodeableConcept (value-concept v))))
   (define lists '())                                      ; the contained Lists, newest first
   (define (subject-list! id subjects)
-    (set! lists (cons (hasheq 'resourceType "List" 'id id 'status "current" 'mode "snapshot"
+    (set! lists (cons (hasheq 'resourceType "List" 'id id 'status (code:list-status "current") 'mode (code:list-mode "snapshot")
                               'entry (for/list ([s (in-list (reverse subjects))]) (hasheq 'item (hasheq 'reference s))))
                       lists))
     (hasheq 'reference (string-append "#" id)))
@@ -292,8 +292,11 @@
   (define report-groups (for/list ([g (in-list groups)] [t (in-list totals)] [gi (in-naturals 1)]) (report-group g t gi)))
   (define base
     (carried measure '(improvementNotation)
-             (hasheq 'resourceType "MeasureReport" 'status "complete"
-                     'type (match type ["subject" "individual"] ["subject-list" "subject-list"] [_ "summary"])
+             (hasheq 'resourceType "MeasureReport" 'status (code:measure-report-status "complete")
+                     'type (match type
+                             ["subject" (code:measure-report-type "individual")]
+                             ["subject-list" (code:measure-report-type "subject-list")]
+                             [_ (code:measure-report-type "summary")])
                      'measure measure-url
                      'period (hasheq 'start start 'end end)
                      'group report-groups)))
@@ -440,8 +443,8 @@
                             (lambda (path _version) (let ([l (computed path)]) (and l (library-elm l))))))
   (define own-url (hash-ref library 'url lib-url))
   (define base
-    (hasheq 'resourceType "Library" 'status "active"
-            'type (hasheq 'coding (list (hasheq 'system "http://terminology.hl7.org/CodeSystem/library-type" 'code "module-definition")))
+    (hasheq 'resourceType "Library" 'status (code:publication-status "active")
+            'type (hasheq 'coding (list (hash-remove (coding-of codes:library-type (code:library-type "module-definition")) 'display)))
             'relatedArtifact
             (cons (hasheq 'type "depends-on" 'display (format "Library ~a" (hash-ref library 'name ""))
                           'resource (let ([v (hash-ref library 'version #f)]) (if (string? v) (string-append own-url "|" v) own-url)))
@@ -481,7 +484,7 @@
        r)
      #:key key))
   (define report
-    (let ([base (hasheq 'resourceType "MeasureReport" 'status "complete" 'type "data-collection"
+    (let ([base (hasheq 'resourceType "MeasureReport" 'status (code:measure-report-status "complete") 'type (code:measure-report-type "data-collection")
                         'measure (or (hash-ref measure 'url #f) (string-append "Measure/" (hash-ref measure 'id "")))
                         'period (hasheq 'start start 'end end))])
       (let* ([r (if (= (length pids) 1) (hash-set base 'subject (hasheq 'reference (string-append "Patient/" (car pids)))) base)])
@@ -516,8 +519,8 @@
 (define (group-gap g t decrease?)
   (define counts (for/hash ([p (in-list (group-def-populations g))] [c (in-list (tally-counts t))]) (values (pop-def-code p) c)))
   (define (n code) (hash-ref counts code 0))
-  (define due (- (n "denominator") (n "denominator-exclusion") (n "denominator-exception")))
-  (define met (- (n "numerator") (n "numerator-exclusion")))
+  (define due (- (n pop:denominator) (n pop:denominator-exclusion) (n pop:denominator-exception)))
+  (define met (- (n pop:numerator) (n pop:numerator-exclusion)))
   (cond [(not (equal? (group-def-scoring g) "proportion")) 'not-applicable]
         [(<= due 0) 'not-applicable]
         [decrease? (if (> met 0) 'open 'closed)]
@@ -564,13 +567,13 @@
       (define issue-url (and (eq? gap 'open) (uuid-urn)))
       (list m report-url report gap issue-url
             (and issue-url
-                 (hasheq 'resourceType "DetectedIssue" 'status "final"
+                 (hasheq 'resourceType "DetectedIssue" 'status (code:observation-status "final")
                          'code (hasheq 'coding (list (hasheq 'system "http://terminology.hl7.org/CodeSystem/v3-ActCode" 'code "CAREGAP"
                                                              'display "Care Gaps")))
                          'patient patient 'identifiedDateTime now
                          'evidence (list (hasheq 'detail (list (hasheq 'reference report-url)))))))))
   (define composition
-    (hasheq 'resourceType "Composition" 'status "final"
+    (hasheq 'resourceType "Composition" 'status (code:composition-status "final")
             'type (hasheq 'coding (list (hasheq 'system "http://loinc.org" 'code "96315-7" 'display "Gaps in care report")))
             'subject patient 'date now 'title (format "Care gaps: ~a" topic)
             'author (list (hasheq 'display "cql/measure"))
@@ -582,7 +585,7 @@
                                'entry (cons (hasheq 'reference report-url)
                                             (if issue-url (list (hasheq 'reference issue-url)) '()))))))
   (define (entry url resource) (hasheq 'fullUrl url 'resource resource))
-  (hasheq 'resourceType "Bundle" 'type "document" 'timestamp now
+  (hasheq 'resourceType "Bundle" 'type (code:bundle-type "document") 'timestamp now
           'identifier (hasheq 'system "urn:ietf:rfc:3986" 'value (uuid-urn))
           'entry (cons (entry (uuid-urn) composition)
                        (append* (for/list ([p (in-list parts)])
@@ -620,6 +623,7 @@
   (check-equal? (pp "library E\nparameter \"Measurement Period\" Interval<DateTime>") '("Measurement Period" #f))
   (check-equal? (pp "library N\ndefine X: 1") '("Measurement Period" #f))
   ;; a report group per Measure.group, with its id and code, each scored on its own counts
+  (define population-system (code-system-of codes:measure-population "initial-population"))
   (define (pop code) (hasheq 'code (hasheq 'coding (list (hasheq 'system population-system 'code code)))
                              'criteria (hasheq 'language "text/cql-identifier" 'expression code)))
   (define pops (map pop '("initial-population" "denominator" "denominator-exclusion" "numerator")))
