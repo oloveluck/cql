@@ -15,7 +15,13 @@
 (provide make-interval-value point-succ point-pred point-step int-guard-overflow? iv-start iv-end iv-width iv-point collapse-intervals merge-iv >=? cmp-low cmp-high expand-interval expand-step expand-points point-le? step-scale expand-one number-point? ->exactnum num->cql interval-timing or-null and3 starts-strictly-before ends-strictly-after trunc-iv trunc-pt cmp-endpoints le-or-null ge-or-null rel-before rel-after rel-overlaps unknown-interval? rel-meets start-contains end-contains rel-includes rel-starts rel-ends timing-op-eval list-timing in-op point-in-interval set-op interval-set-op merge-iv2 step-or-fail)
 
 ;; timing-op-eval : Symbol (Symbol|#f) CqlValue CqlValue -> Boolean|Null
+;; a timing operator that names millisecond precision compares seconds and milliseconds as separate
+;; precisions (compare.rkt, current-millisecond-named?)
 (define (timing-op-eval op* prec a b)
+  (if (eq? prec 'millisecond)
+      (parameterize ([current-millisecond-named? #t]) (timing-op-eval* op* prec a b))
+      (timing-op-eval* op* prec a b)))
+(define (timing-op-eval* op* prec a b)
   ;; the point-vs-interval ELM forms (In/Contains/ProperIn/ProperContains) evaluate as their interval
   ;; counterparts — the value shapes decide
   (define op (case op* [(in) 'included-in] [(contains) 'includes]

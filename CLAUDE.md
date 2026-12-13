@@ -1812,3 +1812,33 @@ operators, `if`/`case`. Layers:
     - a linker is reused for EQUAL parameters, not only the same hash.
 
     Result: 0.5 ms a case. The population route had never shown it (one Context for every patient).
+
+- **The seconds-and-milliseconds rule, measured both ways** (2026-12-13; the owner asked what
+  following HL7's suite gives).
+
+  The specification (CQL 2.0.0; clarified in STU4B#53/54, STU4#1912, FHIR-48482, FHIR-48867,
+  FHIR-56137) says:
+  - seconds and milliseconds are ONE decimal precision, a missing millisecond `.0`;
+  - this holds for every comparison, interval relation, duration and difference;
+  - EXCEPT "when explicitly comparing or calculating at the millisecond precision" (Authors'
+    Guide), when the two are separate.
+
+  FHIRPath made the same choice ("Defined seconds as a decimal rather than having a separate
+  millisecond precision"), and this repository's FHIRPath engine follows it.
+
+  `CQL_SUBSECOND=combined` now implements exactly that: `current-millisecond-named?`, set by
+  `timing-op-eval` when the operator names millisecond.
+
+  | | the default (`distinct`, HL7's suite) | `combined` (the specification) |
+  |---|---|---|
+  | HL7's suite | 1,820 of 1,823 | 1,817 |
+  | the 71 eCQMs | 3,378 of 3,509 | 3,452 |
+
+  - The 3 suite tests that move are the unqualified `…Null` tests. Their expected null
+    contradicts the specification's sentence. Their `…PrecisionNull` twins, which name
+    millisecond, pass under both rules.
+  - Every millisecond value in the 74 eCQM cases that move is `.000`: serialization padding.
+    One Observation writes one instant both ways.
+  - Under `combined` the only unit test that fails is the one pinning `distinct`, which now
+    parameterizes its rule.
+  - The default is still the owner's decision.

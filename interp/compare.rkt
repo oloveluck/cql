@@ -15,7 +15,7 @@
          (only-in fhirpath/equality item-equal? item-equiv?)
          "../value.rkt" "base.rkt" "temporal.rkt")
 
-(provide current-subsecond-precision equal-op compare-op compare-op* pred->sym uncertain-rel range-of cql-compare cql-moment-compare frac?? cql-equal ratio-equal tri->val cql-eq? test-equal? list-equal interval-equal bound-equal tuple-equal equivalent decimal-equiv effective-precision ucum-duration-alias duration-unit fixed-unit-ms quantity-equiv duration-ms ratio-equiv equivalent2 tuple-equiv total-compare drop-nulls dedup dedup/pairwise dedup-key cql-member? member*)
+(provide current-subsecond-precision current-millisecond-named? equal-op compare-op compare-op* pred->sym uncertain-rel range-of cql-compare cql-moment-compare frac?? cql-equal ratio-equal tri->val cql-eq? test-equal? list-equal interval-equal bound-equal tuple-equal equivalent decimal-equiv effective-precision ucum-duration-alias duration-unit fixed-unit-ms quantity-equiv duration-ms ratio-equiv equivalent2 tuple-equiv total-compare drop-nulls dedup dedup/pairwise dedup-key cql-member? member*)
 
 ;; Equal, with uncertainty (Interval range) awareness: two intervals -> interval equality; an interval
 ;; against a scalar (a partial-precision duration result) -> band equality.
@@ -72,16 +72,23 @@
 ;;   'distinct   UNCERTAIN ('empty): milliseconds are a precision of their own, and the one that
 ;;               lacks them could fall either side. HL7's test suite asks for this (six interval
 ;;               tests, `DateTimeIncludedInNull` …) and the reference engine answers it. The default.
-;;   'combined   compared as decimals, a missing fraction .000: the specification's own sentence
+;;   'combined   compared as decimals, a missing fraction .000, except at a precision the operator
+;;               NAMES as millisecond (`current-millisecond-named?`): the specification's own sentence
 ;;               ("seconds and milliseconds are combined as a single precision using a decimal,
 ;;               with decimal comparison semantics", at Equal and at each ordering operator), and
 ;;               what the published eCQM test cases expect (MADiE's engine).
 ;; (`=` reads the two as decimals either way: FHIRPath's equality, which the suite does not contradict.)
 (define current-subsecond-precision
   (make-parameter (if (equal? (getenv "CQL_SUBSECOND") "combined") 'combined 'distinct)))
+;; current-millisecond-named? : whether the comparison in hand is at a precision its operator NAMES
+;; as millisecond (`same millisecond as`, `included in millisecond of`): then, whatever the rule
+;; above, the two are separate precisions — the specification's own exception ("when explicitly
+;; comparing or calculating at the millisecond precision, the values are considered separated",
+;; Authors' Guide, precision-based comparison), which HL7's suite tests three times
+(define current-millisecond-named? (make-parameter #f))
 (define (cql-moment-compare a b)
   (cond [(eq? (frac?? a) (frac?? b)) (moment-compare a b)]
-        [(eq? (current-subsecond-precision) 'combined) (moment-compare a b)]
+        [(and (eq? (current-subsecond-precision) 'combined) (not (current-millisecond-named?))) (moment-compare a b)]
         [else (define cs (moment-compare (truncate-moment a 'second) (truncate-moment b 'second)))
               (if (eqv? cs 0) 'empty cs)]))
 (define (frac?? m) (and (moment-frac m) #t))
@@ -321,7 +328,14 @@
   (check-equal? (cql-compare (fp-quantity (dec "38") "weeks" #f) (q "37" "weeks")) 1)
   (check-equal? (cql-equal (fp-quantity (dec "14") "days" #f) (q "2" "weeks")) 'true)
   (check-equal? (cql-compare (fp-quantity (dec "2") "years" #f) (q "1" "year")) 1)
-  (check-equal? (cql-compare (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15.000")) 'empty)   ; ms is its own precision
+  ;; a second-precision moment against a millisecond one, under each rule
+  (parameterize ([current-subsecond-precision 'distinct])                ; HL7's suite: ms is its own precision
+    (check-equal? (cql-compare (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15.000")) 'empty))
+  (parameterize ([current-subsecond-precision 'combined])                ; the specification: one decimal precision
+    (check-equal? (cql-compare (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15.000")) 0)
+    (check-equal? (cql-compare (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15.500")) -1)
+    (parameterize ([current-millisecond-named? #t])                      ; ... unless the operator names ms
+      (check-equal? (cql-compare (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15.000")) 'empty)))
   (check-equal? (cql-compare (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:16.000")) -1)
   (check-equal? (total-compare (parse-fp-date "2012-10-05") (dt "2012-10-05T10")) -1)
   ;; equality is structural and three-valued
