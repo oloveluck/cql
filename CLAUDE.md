@@ -1786,3 +1786,29 @@ operators, `if`/`case`. Layers:
   is vendored), and `boolean` as a population basis (a type's name). No answer changed: the
   measure and Library operation tests, the guides' generated-tree test and every floor are where
   they were.
+
+- **Beside the other open-source CQL engines; a measure asked a patient at a time** (2026-12-13; the
+  owner: performance of measures against the other open-source engines, and how compiling makes
+  ours better). fhir-examples' `compare/cql-engines/` (README.md the method, committed first;
+  RESULTS.md) runs the 71 eCQMs over their 3,509 MADiE cases in this package, cqf-fhir-cr 4.17.0
+  (Java) and cql-execution 3.3.2 (JavaScript, given the published ELM), and the four fhir4ds
+  measures at 200 copies.
+  - Right: 3,378, 2,528 and 3,375 cases.
+  - Warm median per case: 0.8, 8.6 and 70.6 ms.
+  - At scale (Breast, 11,600 patients): 1.96 s on one thread, fhir4ds 4.5 s on four cores,
+    cql-execution 766 s.
+  - Attribution (`attribution.rkt`; the switches above): walked with every technique off 2.87 ms,
+    walked 1.37, compiled to closures 0.79, the default 0.92 (level with closures on small
+    patients). Even walked, this engine is 3 times cqf-fhir-cr: most of the lead is the engine
+    being machine code and preparing a measure once. TESTING.md, "Measures, beside the other
+    open-source CQL engines", has the tables.
+  - **Found first, and fixed** (run.rkt, expression.rkt): `measure-results` with a `#:subject`
+    (one `$evaluate-measure` a patient) took 55 ms a case. Each call built the member table of
+    every ValueSet the content carries (hundreds, with large expansions), prepared the Library
+    and made a new linker. Now:
+    - `valuesets->terminology` reads a value set's members when it is first asked for;
+    - a Held is kept by its Library resource for the next Context whose Libraries, ValueSets,
+      fallback and packages are the same objects (`kept-held`, `content-snapshot`);
+    - a linker is reused for EQUAL parameters, not only the same hash.
+
+    Result: 0.5 ms a case. The population route had never shown it (one Context for every patient).

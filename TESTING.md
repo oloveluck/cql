@@ -95,6 +95,75 @@ racket tests/bench.rkt               # timings under both evaluators
 
 ## Performance
 
+### Measures, beside the other open-source CQL engines
+
+The 71 quality measures of the 2024 QI-Core set, over the 3,509 test cases MADiE published with
+them, were run on one machine (4 cores), one engine after another. The method was committed
+before any run. Method, scripts and every number: fhir-examples'
+[`compare/cql-engines/`](https://github.com/oloveluck/fhir-examples/tree/main/compare/cql-engines)
+(RESULTS.md).
+
+| engine | cases with MADiE's populations | warm per case, median | all 3,509 cases | a measure's first case |
+|---|---|---|---|---|
+| **this package** (Racket CS) | **3,378** | **0.8 ms** | **3.8 s** | **17 ms** |
+| cqf-fhir-cr 4.17.0 (Java; the engine HAPI FHIR's clinical reasoning runs on) | 2,528 | 8.6 ms | 46.6 s | 2.9 s |
+| cql-execution 3.3.2 + cql-exec-fhir 2.2.0 (JavaScript; MADiE's engine is built on it) | 3,375 | 70.6 ms | 268 s | 130 ms |
+
+At scale: each case copied 200 times, the whole population evaluated at once, in seconds. Every
+copy answered what its case answered.
+
+| measure | patients | this package, one thread | fhir4ds 0.0.27 (CQL as SQL in DuckDB, 4 cores) | cql-execution |
+|---|---|---|---|---|
+| Breast Cancer Screening | 11,600 | 1.96 | 4.50 | 766 |
+| Cervical Cancer Screening | 5,800 | 0.64 | 1.91 | 362 |
+| Controlling High Blood Pressure | 12,000 | 3.00 | does not compile | 813 |
+| Diabetes Glycemic Status > 9% | 8,600 | 1.78 | 4.83 | 591 |
+
+**Why a case is not right:**
+
+- This package: 75 cases turn on how a time written to the second compares with one written to
+  the millisecond. HL7's suite says null, and this package follows it by default;
+  MADiE decides (`CQL_SUBSECOND=combined` decides as MADiE does). 43 cases need value sets
+  the content does not carry.
+- cql-execution: right on the 75, which MADiE decides as it does. It cannot evaluate 82 others.
+- cqf-fhir-cr: returns an error report for 515 cases. It refuses the `Sum` aggregate method
+  (178 cases) and stratifiers written with components (60).
+
+**Why this package is faster.** The other two are ELM interpreters: cqf-fhir-cr walks the ELM on
+the JVM, and cql-execution walks it in JavaScript. Here a library is compiled once and then run
+as machine code, and nothing that depends only on the measure is redone for a patient. The same
+cases, with each technique switched off (`compare/cql-engines/attribution.rkt`):
+
+| this package, run as | warm per case, median | all cases |
+|---|---|---|
+| an ELM interpreter (walked, FHIRHelpers interpreted, no indexes) | 2.87 ms | 20.6 s |
+| the walker, with FHIRHelpers native and the indexes | 1.37 ms | 7.5 s |
+| compiled to closures | 0.79 ms | 3.9 s |
+| the default: walked first, then compiled through the Core IR | 0.92 ms | 4.3 s |
+
+What each technique is:
+
+- **Compiling to closures.** Each ELM node becomes a closure once. The closures are machine code
+  from Racket's Chez Scheme back end, so a node runs with no dispatch on the tree. This is 1.7
+  times on these small patients.
+- **The Core IR's passes.** Loop invariants and sort keys are computed once. These pay on large
+  records: a patient of 54,427 records takes 1,007 ms by the closure compiler and 289 ms through
+  the Core IR (EXPERIMENTS.md).
+- **FHIRHelpers native**, and a patient's records grouped by code.
+- **Resolved once a library:** names to slots, and each retrieve's plan.
+
+Together these are 3.6 times the walked interpreter.
+
+Run as a plain ELM interpreter, this package is still 3 times faster than cqf-fhir-cr and 25
+times faster than cql-execution. That lead comes from the engine being compiled to machine code
+ahead of time, from its plain data structures, and from preparing a measure once rather than per
+patient.
+
+Finding that last point fixed a defect: asked one patient at a time, `$evaluate-measure` had
+rebuilt the member table of every value set in the content at each call, at 55 ms a case.
+
+### The repository's own benches
+
 `tests/bench.rkt` times the HL7 suite end to end, an evaluation loop, and the eCQM corpus, each under
 the tree walker and the closure compiler (`CQL_ELM_EVALUATOR=tree|compiled` selects one for a process; the default walks a definition first and takes the route through the Core IR once it has earned it, `tests/ir-evaluator-test.rkt`). On the 76 eCQM patients, with
 their data read up front, one patient takes about 0.32 ms.

@@ -492,6 +492,14 @@ for four QI-Core measures; for QDM, all 31 of cqm-execution's own checks.}
 them: 3,378 give the published populations and observations. Of the others, 75 turn on the
 seconds-and-milliseconds rule in Limits and 43 need a value set the published content does not
 include. This runs in the examples repository, which fetches the measures.}
+@item{Speed, beside the other open-source CQL engines on the same 3,509 cases and one machine: a
+case takes 0.8 ms here (median, the measure already compiled), 8.6 ms in cqf-fhir-cr (Java, the
+engine HAPI FHIR uses) and 70.6 ms in cql-execution (JavaScript). They give MADiE's populations
+for 3,378, 2,528 and 3,375 cases. A population of 11,600 patients takes 1.96 s on one thread here,
+4.5 s in fhir4ds (CQL as SQL in DuckDB, on four cores) and 766 s in cql-execution. The other
+engines interpret ELM; this one compiles a library once into closures that run as machine code
+and prepares a measure once, not for every patient. @tt{TESTING.md} has the tables and what each
+technique is worth.}
 @item{Libraries are tokenized and parsed by hand-written code, for speed. The grammar HL7 posts
 with the specification, the cql.g4 of CQL 2.0.0, is given to ANTLR in a test, and the lexer and
 parser ANTLR makes of it must cut every text into the same tokens, read exactly the texts this
