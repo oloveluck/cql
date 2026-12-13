@@ -134,3 +134,11 @@
 (check-equal? (expression-json count ctx) '(2))
 (check-equal? (expression-json has ctx) '(#t))
 (check-equal? (map (lambda (r) (hash-ref r 'resourceType)) (expression-json a1cs ctx)) '("Observation" "Observation"))
+
+;; what the engine raises while a definition RUNS (its own error value, no `exn`) is an exception of
+;; the seam's, so the operation that asked — a plan's applicability condition — can say it and go on
+(define one-of-two (ask "text/cql-expression" "singleton from \"A1cs\""))
+(define raised (with-handlers ([(lambda (e) #t) values]) (run-expression one-of-two ctx)))
+(check-true (exn:fail:expression? raised))
+(check-equal? (exn:fail:expression-kind raised) 'cannot-run)
+(check-regexp-match #rx"more than one element" (exn-message raised))

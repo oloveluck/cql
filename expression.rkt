@@ -408,5 +408,15 @@
             (run-expression ready ctx))
           (and entry (caddr entry)))))
 
-(define cql-evaluator (evaluator prepare truthy? value->fhir-json))
+;; prepared : what `prepare` answers, with what the ENGINE raises when it runs made an exception
+;; of the seam's: the engine raises its own error value (a cql-error, no `exn`), which a caller's
+;; `exn:fail?` handler does not see — an applicability condition that failed on a patient's data
+;; escaped every handler of the operation asking it.
+(define (prepared language expression sc ctx)
+  (define run (prepare language expression sc ctx))
+  (lambda (run-ctx)
+    (with-handlers ([cql-error? (lambda (e) (expression-error 'cannot-run expression "~a" (cql-error-string e)))])
+      (run run-ctx))))
+
+(define cql-evaluator (evaluator prepared truthy? value->fhir-json))
 (register-evaluator! '("text/cql-identifier" "text/cql-expression" "text/cql") cql-evaluator)

@@ -1751,3 +1751,11 @@ operators, `if`/`case`. Layers:
   - Every answer is what it was: the modules' own tests, the evaluate-operation test (the guide's
     published example), the measure tests and fhir-examples' ecosystem tests.
 
+
+- **What the engine raises when a definition runs is an exception of the seam** (2026-12-13; found
+  by the fhir repository's `PlanDefinition/$apply` over CPG's scenarios). The engine raises its own
+  error value (a `cql-error`, no `exn`), and `expression.rkt` handed back `prepare`'s procedure as
+  it was: an applicability condition that failed on a patient's data (`singleton from` of two)
+  escaped every `exn:fail?` handler of the operation that asked it and ended the process.
+  `prepared` wraps the run: a `cql-error` is an `exn:fail:expression` of kind `cannot-run` with
+  the engine's words. `tests/expression-test.rkt`.
