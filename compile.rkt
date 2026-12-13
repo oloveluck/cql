@@ -850,12 +850,32 @@
              (or (composite-or lt rt) lt))]
     [(memq op '(in contains)) (compile-membership op l r env)]
     [else
-     (define-values (lo0 lt0) (sys-against l r env))
-     (define-values (ro0 rt0) (sys-against r l env))
+     (define-values (lo1 lt1) (sys-against l r env))
+     (define-values (ro1 rt1) (sys-against r l env))
+     (define-values (lo0 lt0 ro0 rt0) (arithmetic-of-choices op lo1 lt1 ro1 rt1))
      (define-values (lo ro t) (if (memq op '(& and or xor implies)) (values lo0 ro0 lt0) (unify-pair lo0 lt0 ro0 rt0)))
      (define lt (if (eq? lo lo0) lt0 t))
      (define rt (if (eq? ro ro0) rt0 t))
      (compile-binop* op lo lt ro rt)]))
+
+;; arithmetic-of-choices : symbol elm CType elm CType -> (values elm CType elm CType)
+;; An arithmetic operator between TWO choices (`A.value - B.value`, each an Observation's value):
+;; nothing says which member is meant, and the reference translator takes the operator's first
+;; overload both can be cast to — Integer before Long, Decimal and Quantity. Each operand is read
+;; through that member, so a value of another member gives null; the warning says how to choose.
+(define (arithmetic-of-choices op lo lt ro rt)
+  (define (reads? t target)
+    (for/or ([c (in-list (choice-members t))]) (let ([k (conversion-cost c target)]) (and k (<= k 1)))))
+  (define target
+    (and (memq op '(+ - * / div mod ^)) (choice-ctype? lt) (choice-ctype? rt)
+         (for/first ([s (in-list '("Integer" "Long" "Decimal" "Quantity"))] #:when (and (reads? lt s) (reads? rt s))) s)))
+  (cond
+    [target
+     (warn! (format "`~a` between two choices reads each as ~a: a value of another type gives null. Say which you mean: (… as Quantity) ~a (… as Quantity)"
+                    op target op))
+     (let-values ([(ln lt*) (choice-to lo lt target)] [(rn rt*) (choice-to ro rt target)])
+       (values ln lt* rn rt*))]
+    [else (values lo lt ro rt)]))
 
 ;; ---- union -----------------------------------------------------------------
 ;; A union chain groups the way the reference translator's parse does: adjacent operands pair up,
@@ -1173,7 +1193,12 @@
     ['() (values n t many?)]
     [(cons (map-field f) rest)
      (define et (or (and (string? (elem* t)) (model-element-type tm (elem* t) f)) "Any"))
-     (walk-steps tm (elm-property n f #f) et (or many? (list-ctype? et)) rest)]
+     (if (list-ctype? t)
+         ;; a field of a LIST is each item's, as the reference translator writes it
+         ;; ($this in list return all $this.f): a Timing's `event` times through `%value.value`
+         (walk-steps tm (elm-query (list (cons "$this" n)) '() '() #f (elm-property #f f "$this") 'all #f #f)
+                     (if (list-ctype? et) et (list-ctype et)) #t rest)
+         (walk-steps tm (elm-property n f #f) et (or many? (list-ctype? et)) rest))]
     [(cons (map-filter conds) rest)
      (define item (elem* t))
      (define where (for/fold ([w #f]) ([c (in-list conds)])
@@ -1377,13 +1402,17 @@
   (cond
     [(include-alias? env target) (compile-qualified-ref (cql-ref-name target) name)]
     [(and (cql-ref? target) (match (local-ref env (cql-ref-name target)) [(cons 'alias _) #t] [_ #f]))
-     (define t (cdr (local-ref env (cql-ref-name target))))
+     (define t (choice-holder (cdr (local-ref env (cql-ref-name target))) (symbol->string name)))
      (if (mapped-element? t (symbol->string name))
          (map-property #f (symbol->string (cql-ref-name target)) t (symbol->string name))
          (values (elm-property #f (symbol->string name) (symbol->string (cql-ref-name target)))
                  (or (property-type t (symbol->string name)) (no-element! t (symbol->string name)) "Any")))]
     [else
-     (define-values (tn tt) (compile target env))
+     (define-values (tn tt0) (compile target env))
+     (define tt (cond [(and (list-ctype? tt0) (choice-ctype? (ctype-element tt0)))
+                       (let ([held (choice-holder (ctype-element tt0) (symbol->string name))])
+                         (if (eq? held (ctype-element tt0)) tt0 (list-ctype held)))]
+                      [else (choice-holder tt0 (symbol->string name))]))
      (define pt (or (property-type tt (symbol->string name))
                     (and (not (mapped-element? tt (symbol->string name))) (no-element! tt (symbol->string name)))
                     "Any"))
@@ -1415,6 +1444,28 @@
             (values (elm-unary "Flatten" q #f) el)
             (values q pt))]
        [else (values (elm-property tn (symbol->string name) #f) pt)])]))
+
+;; choice-holder : CType element-name -> CType   a property of a value typed as a CHOICE of classes
+;; is the property of the member that has the element, read as that member reads it (through its
+;; mapping, with its type): `ComfortMeasure.authoredOn` over ServiceRequest | Procedure is the
+;; ServiceRequest's, as the reference translator writes it. Members that both have the element
+;; must say the same of it; otherwise, and for any other type, the type as it is.
+(define (choice-holder t name)
+  (cond
+    [(choice-ctype? t)
+     (define m (lctx-model (L)))
+     (define (facts c) (list (property-type c name) (and (mapped-element? c name) (model-element-target m c name))))
+     (define holders (filter (lambda (c) (and (string? c) (or (mapped-element? c name) (property-type c name)) #t))
+                             (choice-members t)))
+     (cond [(null? holders) t]
+           [(andmap (lambda (c) (equal? (facts c) (facts (car holders)))) (cdr holders)) (car holders)]
+           ;; mapped the same way in each (a status that is a code of its own value set in every
+           ;; class, each read by `%value.value`): read through that one mapping, as the first's
+           [(and (cadr (facts (car holders)))
+                 (andmap (lambda (c) (equal? (cadr (facts c)) (cadr (facts (car holders))))) (cdr holders)))
+            (car holders)]
+           [else t])]
+    [else t]))
 
 ;; no-element! : CType element-name -> #f   raises when the type is a class of the model (or a list
 ;; of one) that has no such element, with the nearest of the names it has: `Patient.gendr` and

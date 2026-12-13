@@ -37,7 +37,8 @@
          (only-in fhirpath/quantity make-quantity quantity-add)
          (only-in fhirpath/temporal-ops moment moment? parse-fp-date parse-fp-datetime parse-fp-time)
          "representation.rkt"
-         (only-in "model/modelinfo.rkt" find-model find-model-by-url model-name model-url find-profile-class model-element-target)
+         (only-in "model/modelinfo.rkt" find-model find-model-by-url model-name model-url find-profile-class model-element-target
+                  model-classes class-info-identifier model-profile-pins)
          (only-in "mapping.rkt" parse-mapping map-call map-path map-field map-filter)
          (only-in "code-path.rkt" resolve-code-path code-path-codes)
          ;; the interpreter's algebra, each a module of its own: the numeric base and errors, the
@@ -71,6 +72,9 @@
           ;; rlib-call : a library's function applied to values (a measure observation per episode)
           ;; (#:signature: the overload whose operand types are these, as a call the translator wrote)
           [rlib-call   (->* (rlib? string? (listof cql-value?)) (#:signature (or/c #f list?)) cql-value?)]
+          ;; aggregate-values : an aggregate operator ("Sum" "Avg" "Median" "Min" "Max" "Count") of
+          ;; values, or "Divide" of two: what a measure's score is made with, by the engine's own algebra
+          [aggregate-values (-> string? (listof cql-value?) cql-value?)]
           [runtime     (->* (procedure? procedure? (or/c exact-integer? #f)) (#:vocabularies hash?) runtime?)]
           [runtime?    (-> any/c boolean?)]
           [rlib?       (-> any/c boolean?)]
@@ -350,6 +354,11 @@
 ;; rlib-call : rlib name (listof value) [#:signature] -> value   a function of the library applied to values
 (define (rlib-call rl name args #:signature [sig #f])
   (in-library rl (lambda () (call-library-function rl name args sig (rlib-env rl) (elm-runner)))))
+
+;; aggregate-values : operator (listof value) -> value
+(define (aggregate-values name vs)
+  (define o (hash-ref OPS name (lambda () (fail (format "unsupported operator ~a" name)))))
+  ((op-impl o) (if (equal? name "Divide") vs (list vs)) #f))
 
 ;; target-lib : env alias|#f -> rlib|#f   the library a qualified reference points into
 (define (target-lib env alias)
@@ -1037,7 +1046,12 @@
 (define (retrieve r want env)
   (define rt (or (ienv-rt env) (fail "a retrieve needs a data source")))
   (define-values (m type) (retrieve-class (elm-retrieve-data-type r) env))
-  (define plan (retrieve-plan r m type))
+  (define plan (retrieve-plan r m type (ienv-lib env)))
+  (define conforms? (rplan-conforms plan))
+  (define records (retrieved r want env rt m type plan))
+  (if conforms? (filter conforms? records) records))
+;; retrieved : … -> (listof Node)   the retrieve's records by type and codes, whatever its profile
+(define (retrieved r want env rt m type plan)
   (cond
     [(not want) (runtime-resources rt m type (rplan-class plan))]
     [else
@@ -1105,10 +1119,11 @@
 ;; A RetrievePlan is what a retrieve node asks of a model's class, worked out once per node (and
 ;; again only if the node meets another model or class): the Keys of its answers in a runtime's
 ;; caches, how a record's codes at its code property are read (#f: it names no code property), and
-;; how the value sets a profile maps there are read (#f: none).
-(struct rplan (m type class codes-key mapped-key groups-key codes value-sets))
+;; how the value sets a profile maps there are read (#f: none), and whether a record holds what the
+;; retrieve's profile fixes (#f: it fixes nothing, or the retrieve names no profile).
+(struct rplan (m type class codes-key mapped-key groups-key codes value-sets conforms))
 (define retrieve-plans (make-weak-hasheq))    ; elm-retrieve -> RetrievePlan
-(define (retrieve-plan r m type)
+(define (retrieve-plan r m type [lib #f])
   (define p (hash-ref retrieve-plans r #f))
   (cond [(and p (eq? (rplan-m p) m) (eq? (rplan-type p) type)) p]
         [else
@@ -1119,9 +1134,37 @@
                           (and property (property-key ck 'mapped property))
                           (and property (property-key ck 'groups property))
                           (and property (code-reader m type property))
-                          (and property (mapped-value-set-reader (elm-retrieve-template-id r) property))))
+                          (and property (mapped-value-set-reader (elm-retrieve-template-id r) property))
+                          (profile-conformer (elm-retrieve-template-id r) lib)))
          (hash-set! retrieve-plans r p)
          p]))
+
+;; profile-conformer : template-id rlib|#f -> (Node -> Boolean) | #f   a retrieve by a profile keeps
+;; the records that hold what the profile FIXES at its own elements (a Pin: element, value,
+;; required? — model/profile-pins.rkt): two profiles of one type are told apart so (QI-Core's
+;; request and its request NOT to do). The profile is the class of that identifier in a model the
+;; library uses (its version of the guide), else in the newest installed one. A record that has
+;; the element holds the value in each of its values; one without it conforms unless the profile
+;; requires the element. Nothing else of the profile is held (the manual's Limits).
+(define (profile-conformer template-id lib)
+  (define pins
+    (cond
+      [(not template-id) '()]
+      [(and lib (for/first ([m (in-hash-values (rlib-models lib))]
+                            #:when (for/or ([c (in-hash-values (model-classes m))])
+                                     (equal? (class-info-identifier c) template-id)))
+                  m))
+       => (lambda (m) (model-profile-pins m template-id))]
+      [(find-profile-class template-id) => (lambda (found) (model-profile-pins (car found) template-id))]
+      [else '()]))
+  (and (pair? pins)
+       (let ([steps (for/list ([p (in-list pins)]) (list (map-field (car p))))])
+         (lambda (n)
+           (for/and ([p (in-list pins)] [s (in-list steps)])
+             (define vs (map scalar-of (walk-mapped-path (list n) s)))
+             (if (null? vs)
+                 (not (caddr p))
+                 (andmap (lambda (v) (equal? v (cadr p))) vs)))))))
 
 ;; code-filtered : Runtime RetrievePlan codes-value env records -> records
 ;; the records whose codes at the property match: whether one does depends only on the (system, code)
@@ -1643,12 +1686,17 @@
                   (foldl (lambda (e acc) (if (= (sgn (cql-compare e acc)) dir) e acc)) (car nn) (cdr nn)))]))
 
 ;; avg : CqlValue -> CqlValue   arithmetic mean (Decimal) over non-null elements
+;; avg : the mean of the values that are there — of Decimals a Decimal, of Quantities a Quantity
+;; (CQL defines both: their sum, by `+`, over how many there are)
 (define (avg x)
   (cond [(not (list? x)) cql-null]
         [else (define nn (drop-nulls x))
-              (if (null? nn) cql-null
-                  (decimal-div (foldl (lambda (e acc) (decimal-add acc (->dec e))) (integer->decimal 0) nn)
-                               (integer->decimal (length nn))))]))
+              (cond [(null? nn) cql-null]
+                    [(ormap fp-quantity? nn)
+                     (divide (foldl (lambda (e acc) (arith + decimal-add acc e)) (car nn) (cdr nn))
+                             (integer->decimal (length nn)))]
+                    [else (decimal-div (foldl (lambda (e acc) (decimal-add acc (->dec e))) (integer->decimal 0) nn)
+                                       (integer->decimal (length nn)))])]))
 
 ;; ---- list operators --------------------------------------------------------
 (define (lst? x) (and (list? x) #t))
@@ -1680,6 +1728,11 @@
         [else (define nn (sort (drop-nulls x) (lambda (a b) (< (cql-compare a b) 0))))
               (define n (length nn))
               (cond [(zero? n) cql-null]
+                    ;; of Quantities a Quantity: the middle one, or the mean of the middle two
+                    [(ormap fp-quantity? nn)
+                     (if (odd? n)
+                         (list-ref nn (quotient n 2))
+                         (avg (list (list-ref nn (sub1 (quotient n 2))) (list-ref nn (quotient n 2)))))]
                     [(odd? n) (->dec (list-ref nn (quotient n 2)))]
                     [else (decimal-div (decimal-add (->dec (list-ref nn (sub1 (quotient n 2)))) (->dec (list-ref nn (quotient n 2))))
                                        (integer->decimal 2))])]))
@@ -1718,6 +1771,11 @@
               (let loop ([i (- n m)]) (cond [(< i 0) -1] [(string=? (substring s i (+ i m)) pat) i] [else (loop (sub1 i))]))]))
 
 ;; ---- query engine ----------------------------------------------------------
+;; distinct-return? : ELM|#f (#t|'all|#f) -> Boolean   a query's results are distinct when it has a
+;; return that does not say `all`: ELM's ReturnClause is distinct unless it states otherwise (its
+;; schema's default), and so is CQL's `return`. A query with no return answers its source's items.
+(define (distinct-return? ret ret-distinct) (and ret (not (eq? ret-distinct 'all))))
+
 ;; run-query : sources lets where ret ret-distinct sort agg Env -> CqlValue
 ;; sources/lets are (Listof (cons string elm)); agg is (list name distinct? starting-elm body-elm)|#f.
 ;; ev : (ELM Env -> CqlValue) evaluates the query's parts: the tree walker by default, the compiled
@@ -1728,7 +1786,8 @@
     [(ormap (lambda (s) (cql-null? (cdr s))) srcs) cql-null]
     [else
      (define aliases (map car srcs))
-     (define scalar-single? (and (= 1 (length srcs)) (not (list? (cdr (car srcs))))))
+     ;; a query whose sources are all single values answers a single value (the first row's, or null)
+     (define scalar-single? (andmap (lambda (s) (not (list? (cdr s)))) srcs))
      (define elem-lists (map (lambda (s) (if (list? (cdr s)) (cdr s) (list (cdr s)))) srcs))
      (define rows (query-cartesian aliases elem-lists))
      (define row-envs (map (lambda (row) (apply-lets (row-env env row) lets ev)) rows))
@@ -1738,7 +1797,7 @@
        [agg (run-aggregate agg aliases kept env ev)]
        [else
         (define results (map (lambda (e) (row-result ret aliases e ev)) kept))
-        (define r1 (if (eq? ret-distinct #t) (dedup results) results))
+        (define r1 (if (distinct-return? ret ret-distinct) (dedup results) results))
         (define r2 (if sort (sort-by-items r1 sort env ev) r1))
         (if scalar-single? (if (pair? r2) (car r2) cql-null) r2)])]))
 
@@ -1753,6 +1812,7 @@
      (define csrc (compile-elm src))
      (define cwhere (and where (compile-elm where)))
      (define cret (and ret (compile-elm ret)))
+     (define distinct? (distinct-return? ret ret-distinct))
      (lambda (env)
        (define s (csrc env))
        (cond
@@ -1764,7 +1824,7 @@
                         [e (in-value (struct-copy ienv env [operands (hash-set operands alias v)]))]
                         #:when (or (not cwhere) (eq? (cwhere e) #t)))
               (if cret (cret e) v)))
-          (define r (if (eq? ret-distinct #t) (dedup results) results))
+          (define r (if distinct? (dedup results) results))
           (cond [(list? s) r] [(pair? r) (car r)] [else cql-null])]))]
     [_ (lambda (env) (run-query sources lets rels where ret ret-distinct sort agg env eval-elm/compiled))]))
 
@@ -1960,7 +2020,7 @@
            eval-literal build-instance as-value eval-is convert-to retrieve in-valueset-apply
            precision-apply call-library-function eval-function property-accessor eval-property
            current-sort-row table-reader target-reader in-library force-value target-lib rlib-value rlib-params rlib-terms
-           rlib-defs obj-field and-values or-values implies-values unbound dedup-rows lazy-logic
+           rlib-defs obj-field and-values or-values implies-values unbound dedup-rows lazy-logic distinct-return?
            simple-name experiment-off?))
 
 (module+ test

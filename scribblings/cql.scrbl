@@ -246,8 +246,39 @@ sets; here, a folder:
                    #:periodStart "2021-01-01" #:periodEnd "2021-12-31" #:subject "Patient/x"))
 ]
 
+With a subject the answer is an individual report: for each group of the Measure, how many of its
+populations the patient is in (or how many of the patient's episodes, for a measure that counts
+encounters and not patients), what each measure observation observed, and the group's score. It
+also carries the patient's supplemental data, the definitions the Measure lists under
+@tt{supplementalData}, as contained Observations. Without a subject the answer is a summary over
+every patient in the data. @tt{#:reportType "subject-list"} adds who is in each population.
+
+The scoring types the Quality Measure guide defines are computed: proportion, ratio (also one
+whose numerator and denominator are observations added up), continuous variable (an aggregate of
+what a function of the library observes of each member of the measure population) and cohort. A
+stratifier's strata get their own counts and scores.
+
 Over a server's store, fhir-server serves the same operation
 (@tt{raco fhir-server evaluate-measure}).
+
+Three more operations of a Measure are answered, each defined by FHIR R4:
+
+@itemlist[
+@item{@tt{Measure/$data-requirements}: what the Measure reads, as a Library of type
+@tt{module-definition}. Its data requirements are the retrieves the Measure's own criteria reach,
+through the definitions and functions they use, and no others of the library.}
+@item{@tt{Measure/$collect-data}: a patient's resources of the types the Measure reads, with a
+MeasureReport of type @tt{data-collection}.}
+@item{@tt{Measure/$care-gaps}: for a topic and a patient, a document that says of each Measure on
+that topic whether the patient's gap is open (in the denominator, not in the numerator), closed
+or not applicable.}]
+
+@racketblock[
+(apply-operation "Measure/$data-requirements" measure
+                 #:periodStart "2021-01-01" #:periodEnd "2021-12-31")
+(apply-operation "Measure/$care-gaps" #:topic "cancer screening" #:subject "Patient/x"
+                 #:periodStart "2021-01-01" #:periodEnd "2021-12-31")
+]
 
 @subsection[#:tag "library-operations"]{A library as a FHIR resource: @tt{$evaluate} and @tt{$cql}}
 
@@ -393,11 +424,16 @@ patient; records are tied to the patient through the links the model declares (i
 their listed expansion, else the codes they enumerate. A value set defined by a rule ("all
 descendants of …") is not worked out here, and a value set that is not supplied is an error rather
 than an empty answer.}
-@item{@bold{FHIR Measures.} Proportion measures, counted per patient, using the first library and
-the first group's populations. Stratifiers, supplemental data and measure observations are not
-computed, and @tt{$evaluate-measure} reads @tt{measure}, @tt{periodStart}, @tt{periodEnd} and
-@tt{subject} only. (Measures in the cqm-models format get every kind of scoring:
-@racket[cqm-measure-populations].)}
+@item{@bold{FHIR Measures.} Composite scoring is not computed. The subject of a measure is a
+patient: a Group, a practitioner or another kind of subject is not evaluated, and
+@tt{$evaluate-measure} refuses @tt{practitioner}. @tt{$collect-data} gathers by resource type, not
+by the codes the Measure filters on. @tt{$care-gaps} is FHIR R4's operation, not the one the Da
+Vinci DEQM guide defines.}
+@item{@bold{A time to the second beside a time to the millisecond.} Comparing
+@tt{@"@"2024-01-01T10:00:00} with @tt{@"@"2024-01-01T10:00:00.000} answers null, as HL7's test
+suite expects and the reference engine answers. The specification's text says seconds and
+milliseconds are one precision, and some engines decide the comparison. Setting the environment
+variable @tt{CQL_SUBSECOND=combined} makes this engine decide it too.}
 @item{@bold{A definition that does not translate} does not stop the rest of its library when the
 library runs over data: that definition reports its error and the others are answered.}
 @item{@bold{QDM versions.} A measure written for one version of QDM reads data of another as it is: a
@@ -448,10 +484,14 @@ Against published work, not only its own examples:
 @item{HL7's CQL test suite: 1820 of 1823 expressions give the expected value. The three that do not
 are places where the suite disagrees with itself.}
 @item{Published libraries, compared definition by definition with the ELM the reference translator
-produces: 786 of 803 identical for 32 FHIR libraries, 1938 of 2144 for the 98 QI-Core libraries of
+produces: 788 of 803 identical for 32 FHIR libraries, 1965 of 2144 for the 98 QI-Core libraries of
 the 2024 quality measures.}
 @item{Published measures over their own test patients: 71 of 76 for four FHIR measures, 188 of 190
 for four QI-Core measures; for QDM, all 31 of cqm-execution's own checks.}
+@item{All 71 quality measures of the 2024 QI-Core set, over the 3,509 test cases published with
+them: 3,378 give the published populations and observations. Of the others, 75 turn on the
+seconds-and-milliseconds rule in Limits and 43 need a value set the published content does not
+include. This runs in the examples repository, which fetches the measures.}
 @item{Libraries are tokenized and parsed by hand-written code, for speed. The grammar HL7 posts
 with the specification, the cql.g4 of CQL 2.0.0, is given to ANTLR in a test, and the lexer and
 parser ANTLR makes of it must cut every text into the same tokens, read exactly the texts this
@@ -696,12 +736,26 @@ ratio observations: one value per observation per IPP episode, null outside its 
 The R4 @tt{Measure/$evaluate-measure} as a @tt{fhir/operation} value, registered when the module
 loads. It runs over @racket[current-data-source]: the Measure's Library and includes as Library
 resources, value sets from the source then @racket[current-sd-packages], each patient's data by
-reference. An individual MeasureReport with @tt{#:subject}; without, a summary over every Patient
-with the proportion score.}
+reference. An individual MeasureReport with @tt{#:subject}; without, a summary over every Patient;
+@tt{#:reportType} asks for @tt{"subject"}, @tt{"subject-list"} or @tt{"population"}.}
 @defproc[(evaluate-measure [measure hash?] [period-start string?] [period-end string?]
                            [#:subject subject (or/c string? #f) #f]
+                           [#:report-type report-type (or/c string? #f) #f]
+                           [#:parameters parameters hash? (hash)]
                            [#:valuesets valuesets procedure? (lambda (url) #f)]
-                           [#:offset offset (or/c exact-integer? #f) #f]) hash?]{The same as a procedure.}
+                           [#:offset offset (or/c exact-integer? #f) #f]) hash?]{The same as a
+procedure. @racket[parameters] are values for the library's other parameters, by name.}
+@defthing[$measure-data-requirements procedure?]{FHIR R4's @tt{Measure/$data-requirements}.}
+@defthing[$collect-data procedure?]{FHIR R4's @tt{Measure/$collect-data}.}
+@defthing[$care-gaps procedure?]{FHIR R4's @tt{Measure/$care-gaps}.}
+@defproc[(measure-data-requirements [measure hash?]) hash?]{The module-definition Library
+@tt{Measure/$data-requirements} answers.}
+@defproc[(collect-data [measure hash?] [period-start string?] [period-end string?]
+                       [#:subject subject (or/c string? #f) #f]) (values hash? (listof hash?))]{The
+@tt{data-collection} MeasureReport and the resources gathered.}
+@defproc[(care-gaps [topic string?] [subject string?] [period-start string?] [period-end string?]
+                    [#:offset offset (or/c exact-integer? #f) #f]) hash?]{The document Bundle
+@tt{Measure/$care-gaps} answers.}
 @defproc[(measurement-period [start string?] [end string?] [offset (or/c exact-integer? #f)]) any/c]{The period as an Interval of DateTimes: whole days, end inclusive.}
 @defproc[(period-offset [s string?]) (or/c exact-integer? #f)]{@racket["2021-01-01T00:00:00-07:00"] gives @racket[-420].}
 @defparam[current-measure-offset minutes exact-integer?]{The evaluation timezone when the period start has no offset. Default 0.}

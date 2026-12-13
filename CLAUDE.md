@@ -225,7 +225,9 @@ operators, `if`/`case`. Layers:
 - **Not implemented** (the manual's Limits say the user-facing ones): ELM as XML; a retrieve's date
   range and profile conformance (only type and code filter); `collapse … per` applies no `per`; a code
   element followed through a reference (`[MedicationRequest: "VS"]` for a `medicationReference` — the
-  2026-11-13 pass, below); FHIR Measures beyond patient-based proportion scoring. (FHIR versions other
+  2026-11-13 pass, below); FHIR Measures with composite scoring or a subject that is no patient
+  (the other scoring types, stratifiers and supplemental data since 2026-12-12: "Measures,
+  completed", at the end). (FHIR versions other
   than 4.0.1 were on this list until 2026-12-02: "FHIR R5 and R6", at the end.) (This list once named retrieves, queries, terminology membership and canonical temporal
   literals as deferred: all four are implemented — a `@`-literal has been a Date/DateTime/Time
   constructor node since the HL7 suite work.)
@@ -1622,3 +1624,98 @@ operators, `if`/`case`. Layers:
     of 363 Libraries took half an hour before that, one minute after); (3) the reference
     engine's answer is the reference only where its ENCODING is not the question — the CQL IG's
     published example and the guide's text decide encoding, the engine decides values.
+
+- **Measures, completed** (2026-12-12; the fhir repository's `docs/ecosystem-alignment-plan.md`,
+  phase E). `evaluate-measure` computed patient-based proportion measures. It now computes what the
+  Quality Measure guide (hl7.fhir.us.cqfmeasures 5.0.0, "Measure Conformance") defines, and is held
+  to other people's measures with other people's expected results (fhir-examples' `ecosystem/`).
+  - **scoring.rkt** (new; no expression is evaluated in it: a criteria's value is asked of a
+    callback) is the arithmetic of populations: a Measure's groups read as definitions
+    (`measure-groups`: scoring, population basis — `boolean` or a type's name, the group's own or
+    the measure's —, populations, measure observations with the population each observes and its
+    aggregate method, stratifiers by criteria or by components), what they say of ONE subject
+    (`group-subject-result`: the members of each population by the membership formulas of
+    proportion, ratio, continuous variable and cohort — an exclusion's members are taken from the
+    population it excludes from, members are distinct; each observation a function of the library
+    applied to a member; the strata the subject is in), and many subjects added up (`add-subject`,
+    `tally-score`: (numerator − its exclusions) / (denominator − exclusions − exceptions); a
+    ratio's aggregated observations divided, else its counts; a continuous variable's aggregate).
+  - **measure.rkt**: `evaluate-measure … #:report-type "subject" | "subject-list" | "population"`
+    (the R4 operation's `reportType`; an individual report when a subject is given), every group of
+    the Measure with its id and code, each scored, each stratifier's strata with their own counts
+    and scores, a subject list as contained Lists, and in an individual report the subject's
+    SUPPLEMENTAL DATA as contained Observations (`sde-<i>-<k>`: the `cqf-measureInfo` extension
+    naming the measure and the supplementalData's id, the value as a CodeableConcept), each among
+    `evaluatedResource`. `measure-results` is the same evaluation without the report (the groups
+    and each subject's results). A measure observation that is an Observation RESOURCE counts as
+    its value (`observed-value`: CPG's "metric" measures name the Observation itself and publish
+    its quantity as the score). The aggregates are CQL's own operators (`aggregate-values`,
+    interp.rkt).
+  - **Three more operations**, each on FHIR R4's own OperationDefinition and registered with
+    `$evaluate-measure`: `$measure-data-requirements` (`Measure/$data-requirements`:
+    `measure-data-requirements`, a module-definition Library — the Measure's Library and what it
+    depends on, its `in` parameters, and the EFFECTIVE data requirements: `requirements.rkt`
+    `effective-requirements` walks only the definitions the criteria, stratifiers and supplemental
+    data name, through references and function calls into included libraries, each definition
+    once), `$collect-data` (`collect-data`: a `data-collection` MeasureReport and the subject's
+    resources of the required TYPES; `practitioner` and `lastReceivedOn` refused by name) and
+    `$care-gaps` (`care-gaps`: for each Measure on the topic a document Bundle — a Composition
+    whose section says open, closed or not applicable, the individual MeasureReport, and a
+    DetectedIssue for an open gap). `$care-gaps` is the R4 base operation, not the Da Vinci DEQM
+    one. tests/measure-operation-test.rkt applies all three.
+  - **Held** (fhir-examples; numbers there): MADiE's expected populations and observations for
+    3,509 test cases of the 71 eCQMs of ecqm-content-qicore-2024 — 2,906 the same as first
+    measured, 3,378 now, 59 measures with every case; each Measure's published effective data
+    requirements (1,407 the same, the rest two named rules, none on one side only); WHO's 41
+    measures against the reference engine (160 of 164 questions); CPG's nine published reports (6).
+  - **What that found in the ENGINE and the TRANSLATOR** — the vendored corpora (four measures,
+    190 cases, 188 agreeing) had shown none of it. Each has a case in
+    `tests/ecqm-findings-test.rkt` or its module:
+    - **A query's `return` is distinct unless it says `all`** (ELM's ReturnClause; `distinct-return?`
+      in interp.rkt, read by the IR lowering too). It was distinct only when written `distinct`.
+      De-duplication is by key (`interp/compare.rkt` `dedup`, `dedup-key`, held to
+      `dedup/pairwise`, the definition), so a default-distinct return stays linear.
+    - **A query whose sources are all single values answers one value**, not a list of one.
+    - **A precision applies to `overlaps`, `meets`, `starts` and `ends`** (`overlaps day of`:
+      `interp/interval.rkt` `interval-timing` truncates both operands; it was applied to the
+      membership and inclusion phrases only).
+    - **A quantity whose unit is a calendar word is a calendar duration however it was made**
+      (`as-written`, compare.rkt: `Quantity { value: 1, unit: 'year' }` against `1 year`).
+    - **A retrieve by profile keeps the records that hold what the profile FIXES**
+      (`model/profile-pins.rkt`: `racket -l- cql/model/profile-pins <package.tgz> <out.pins.rktd>`
+      reads, from a guide's package, each profile's top-level elements fixed to a boolean or a
+      text; shipped for QI-Core 4.1.1, 5.0.0 and 6.0.0 as `model/qicore-*.pins.rktd`, loaded with
+      the model — `model-profile-pins`; interp.rkt `profile-conformer`). QI-Core's
+      `[MedicationRequest]` is a request to GIVE (doNotPerform false or absent), its
+      `[MedicationNotRequested]` one not to; the retrieve answered both for either. US Core's
+      profiles fix nothing of the kind.
+    - **A property of a value typed as a CHOICE of classes** that each map the element the same
+      way is read through that mapping (`choice-holder`, compile.rkt), and **a mapped element of a
+      list** is each item's (QI-Core's `Timing.event`).
+    - **An interval closed at a bound that is not there** has the type's least or greatest value
+      there for `in` and the relations too (`extreme-like`, interval.rkt).
+    - **`Avg` and `Median` of Quantities are Quantities** (they raised "not numeric").
+    - **An arithmetic operator between two choices** (`A.value - B.value`) raised at run time; each
+      operand is read as the operator's first overload both can be cast to (Integer before Long,
+      Decimal, Quantity), which is what the reference translator writes, with a WARNING saying so
+      and how to choose (`arithmetic-of-choices`).
+    - `expression.rkt`: a criteria that names a FUNCTION answers a procedure of values (the
+      measure observation).
+  - **One rule left as it was, behind a parameter: the owner's to decide.**
+    `current-subsecond-precision` (interp/compare.rkt; `CQL_SUBSECOND=combined` for a process).
+    A time written to the second compared with one written to the millisecond: CQL's text says
+    seconds and milliseconds are one precision (the comparison is decided); HL7's test suite and
+    the reference engine answer null; MADiE's engine decides. The default is the suite's
+    (`'distinct`): 75 of the eCQM cases agree with MADiE only under `'combined`, and the HL7 suite
+    loses tests under it.
+  - **Not followed, named**: CQL's `Message` of severity Error stops an evaluation here (MADiE's
+    engine goes on: one case); four cases of one measure expect a numerator exclusion outside
+    the numerator (the guide: "that subset of the Numerator"); a medication given by reference
+    is still not followed (as before); 43 cases need two value sets the content does not carry
+    (an unavailable value set is an error, never "no member").
+  - ELM floors raised with it: FHIR 786 -> 788 of 803, QI-Core 1938 -> 1965 of 2144. TCK
+    1820/1823, eCQM 71/76, QI-Core 188/190, QDM as they were.
+  - Not done: composite scoring; a `subject` that is a Group or a Practitioner; a measure whose
+    subject is no Patient (WHO's IMMZIND44, a library in `context Immunization`, is evaluated once
+    a patient); `$collect-data` narrows by type, not by code; `$care-gaps` takes no `status`
+    filter and no program; cumulative ("summary of summaries") reports.

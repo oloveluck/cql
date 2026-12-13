@@ -79,7 +79,10 @@ applies a library function to values; `(cql-value "…")` is any CQL expression'
 ## Measures
 - **A FHIR Measure:** `cql/measure`'s `evaluate-measure` runs it over `current-data-source` (the
   Measure, its Library resources with text/cql content, the value sets, the patients) and returns
-  a MeasureReport; it is also the `$evaluate-measure` operation (`fhir/operation`). With a server:
+  a MeasureReport (proportion, ratio, continuous variable, cohort; stratifiers; with `#:subject`
+  an individual report carrying the patient's supplemental data; `#:report-type "subject-list"`);
+  it is also the `$evaluate-measure` operation (`fhir/operation`), and the module registers
+  `Measure/$data-requirements`, `$collect-data` and `$care-gaps` too. With a server:
   `raco fhir-server evaluate-measure <db> <Measure> --period-start D --period-end D`.
 - **A cqm-models (QDM) measure document** (Bonnie, MADiE, cqm-execution):
   ```racket

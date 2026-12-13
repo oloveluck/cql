@@ -8,13 +8,14 @@
 ;;; an uncertainty band. The null-aware list helpers (membership, dedup) rest on cql-eq?.
 
 (require (only-in fhirpath/decimal fp-decimal? decimal->exact decimal->string decimal-cmp decimal-round)
-         (only-in fhirpath/value fp-quantity? fp-quantity-value fp-quantity-unit)
-         (only-in fhirpath/quantity quantity-compare)
-         (only-in fhirpath/temporal-ops moment? moment-compare moment-frac)
+         (only-in fhirpath/value fp-quantity? fp-quantity-value fp-quantity-unit fp-quantity-calendar? fp-long? fp-long-v)
+         (only-in fhirpath/quantity quantity-compare calendar-unit? make-quantity)
+         (only-in fhirpath/temporal-ops moment? moment-compare moment-frac moment-year moment-month moment-day
+                  moment-hour moment-minute moment-tzmin ymd->jdn)
          (only-in fhirpath/equality item-equal? item-equiv?)
          "../value.rkt" "base.rkt" "temporal.rkt")
 
-(provide equal-op compare-op compare-op* pred->sym uncertain-rel range-of cql-compare cql-moment-compare frac?? cql-equal ratio-equal tri->val cql-eq? test-equal? list-equal interval-equal bound-equal tuple-equal equivalent decimal-equiv effective-precision ucum-duration-alias duration-unit fixed-unit-ms quantity-equiv duration-ms ratio-equiv equivalent2 tuple-equiv total-compare drop-nulls dedup cql-member? member*)
+(provide current-subsecond-precision equal-op compare-op compare-op* pred->sym uncertain-rel range-of cql-compare cql-moment-compare frac?? cql-equal ratio-equal tri->val cql-eq? test-equal? list-equal interval-equal bound-equal tuple-equal equivalent decimal-equiv effective-precision ucum-duration-alias duration-unit fixed-unit-ms quantity-equiv duration-ms ratio-equiv equivalent2 tuple-equiv total-compare drop-nulls dedup dedup/pairwise dedup-key cql-member? member*)
 
 ;; Equal, with uncertainty (Interval range) awareness: two intervals -> interval equality; an interval
 ;; against a scalar (a partial-precision duration result) -> band equality.
@@ -54,14 +55,33 @@
     [(and (num? a) (num? b)) (if (and (int-like? a) (int-like? b)) (sgn (- (->int a) (->int b))) (decimal-cmp (->dec a) (->dec b)))]
     [(and (string? a) (string? b)) (cond [(string<? a b) -1] [(string>? a b) 1] [else 0])]
     [(and (moment? a) (moment? b)) (cql-moment-compare a b)]
-    [(and (fp-quantity? a) (fp-quantity? b)) (quantity-compare a b)]
+    [(and (fp-quantity? a) (fp-quantity? b)) (quantity-compare (as-written a) (as-written b))]
     [else 'empty]))    ; incomparable/unknown (e.g. a #f interval bound) -> undecidable, fail open to null
 
-;; CQL treats milliseconds as their own precision: comparing a second-precision moment against a
-;; millisecond-precision one is UNCERTAIN whenever they agree through seconds — the missing ms
-;; component could fall either side (unlike FHIRPath, which reads a missing fraction as .000)
+;; as-written : Quantity -> Quantity   a quantity whose unit is a calendar word (`weeks`, `year`) is
+;; a calendar duration however it was made: a selector (`System.Quantity { value: 38, unit: 'weeks' }`),
+;; a conversion of a model's quantity and arithmetic make one without saying so, and it compared
+;; with `37 weeks` as a quantity in a unit nobody knows (null).
+(define (as-written q)
+  (if (and (not (fp-quantity-calendar? q)) (calendar-unit? (fp-quantity-unit q)))
+      (make-quantity (fp-quantity-value q) (fp-quantity-unit q))
+      q))
+
+;; A second-precision moment against a millisecond-precision one, agreeing through the seconds.
+;; The authorities differ, so it is a parameter:
+;;   'distinct   UNCERTAIN ('empty): milliseconds are a precision of their own, and the one that
+;;               lacks them could fall either side. HL7's test suite asks for this (six interval
+;;               tests, `DateTimeIncludedInNull` …) and the reference engine answers it. The default.
+;;   'combined   compared as decimals, a missing fraction .000: the specification's own sentence
+;;               ("seconds and milliseconds are combined as a single precision using a decimal,
+;;               with decimal comparison semantics", at Equal and at each ordering operator), and
+;;               what the published eCQM test cases expect (MADiE's engine).
+;; (`=` reads the two as decimals either way: FHIRPath's equality, which the suite does not contradict.)
+(define current-subsecond-precision
+  (make-parameter (if (equal? (getenv "CQL_SUBSECOND") "combined") 'combined 'distinct)))
 (define (cql-moment-compare a b)
   (cond [(eq? (frac?? a) (frac?? b)) (moment-compare a b)]
+        [(eq? (current-subsecond-precision) 'combined) (moment-compare a b)]
         [else (define cs (moment-compare (truncate-moment a 'second) (truncate-moment b 'second)))
               (if (eqv? cs 0) 'empty cs)]))
 (define (frac?? m) (and (moment-frac m) #t))
@@ -87,6 +107,7 @@
     ;; encounter in two lists): equal when of one class with equal data
     [(and (model-node? a) (model-node? b))
      (if (and (equal? (model-node-type a) (model-node-type b)) (equal? (model-node-data a) (model-node-data b))) 'true 'false)]
+    [(and (fp-quantity? a) (fp-quantity? b)) (item-equal? (as-written a) (as-written b))]
     [else (item-equal? a b)]))       ; reuse FHIRPath scalar equality (System values)
 
 ;; ratio = : numerator and denominator must each be equal (as quantities)
@@ -220,21 +241,57 @@
 ;; drop-nulls : (Listof CqlValue) -> (Listof CqlValue)   nulls removed (aggregates ignore null)
 (define (drop-nulls xs) (filter (lambda (e) (not (cql-null? e))) xs))
 
-;; dedup : (Listof CqlValue) -> (Listof CqlValue)   CQL-equality de-duplication, order-preserving.
-;; Fast O(n) path via an equal?-hash when every element is a plainly-hashable scalar of one kind
-;; (Integer/String/Boolean); otherwise the general O(n²) cql-eq? path (matches prior behavior,
-;; including null handling and value-based decimal equality).
+;; dedup : (Listof CqlValue) -> (Listof CqlValue)   CQL-equality de-duplication, order-preserving
+;; (null = null). Every element of one plainly hashable kind (Integer/String/Boolean): a table of
+;; the values. Otherwise each value is compared, by cql-eq?, with the distinct values seen so far
+;; that have its KEY — a value two equal values always share (`dedup-key`), so only the few values
+;; that could be equal are compared: a list of records, tuples or times is linear in its length
+;; (every `return` of a query is distinct unless it says `all`; a patient holds tens of thousands
+;; of records). `dedup/pairwise` is the definition, each value against every distinct one before.
 (define (dedup xs)
   (cond
     [(null? xs) xs]
     [(or (andmap exact-integer? xs) (andmap string? xs) (andmap boolean? xs))
      (define seen (make-hash))
      (for/list ([x (in-list xs)] #:unless (hash-ref seen x #f)) (hash-set! seen x #t) x)]
-    [else                                              ; general O(n²) path, null-aware (null = null)
-     (let loop ([xs xs] [seen '()] [out '()])
-       (cond [(null? xs) (reverse out)]
-             [(cql-member? (car xs) seen) (loop (cdr xs) seen out)]
-             [else (loop (cdr xs) (cons (car xs) seen) (cons (car xs) out))]))]))
+    [else
+     (define seen (make-hash))                          ; key -> the distinct values with it
+     (for/list ([x (in-list xs)]
+                #:unless (let* ([k (dedup-key x)] [had (hash-ref seen k '())])
+                           (or (cql-member? x had) (begin (hash-set! seen k (cons x had)) #f))))
+       x)]))
+(define (dedup/pairwise xs)
+  (let loop ([xs xs] [seen '()] [out '()])
+    (cond [(null? xs) (reverse out)]
+          [(cql-member? (car xs) seen) (loop (cdr xs) seen out)]
+          [else (loop (cdr xs) (cons (car xs) seen) (cons (car xs) out))])))
+
+;; dedup-key : CqlValue -> any   compared with equal?; two values that are cql-eq? (or both null)
+;; have the same key, and nothing more is promised: a number its exact value (1 and 1.0 are
+;; equal), a record its class and its data's hash, a code or concept itself (their equality is
+;; structural), a tuple its elements' keys by name, a moment its day or — with a time — its
+;; minute, as an instant when it has a zone (a zoned and a zoneless time are never equal); any
+;; other value the name of its kind.
+(define (dedup-key v)
+  (cond
+    [(cql-null? v) 'null]
+    [(or (string? v) (boolean? v) (exact-integer? v)) v]
+    [(fp-long? v) (fp-long-v v)]
+    [(fp-decimal? v) (decimal->exact v)]
+    [(model-node? v) (cons (model-node-type v) (equal-hash-code (model-node-data v)))]
+    [(or (cql-code? v) (cql-concept? v)) v]
+    [(cql-tuple? v)
+     (define fields (cql-tuple-fields v))
+     (cons 'tuple (for/list ([k (in-list (sort (hash-keys fields) symbol<?))]) (cons k (dedup-key (hash-ref fields k)))))]
+    [(moment? v)
+     (define-values (y mo d h) (values (moment-year v) (moment-month v) (moment-day v) (moment-hour v)))
+     (cond [(not (and h mo d)) (list 'day y mo d)]
+           [(moment-tzmin v) (list 'at (- (+ (* 1440 (ymd->jdn y mo d)) (* 60 h) (or (moment-minute v) 0)) (moment-tzmin v)))]
+           [else (list 'local y mo d h (or (moment-minute v) 0))])]
+    [(fp-quantity? v) 'quantity]
+    [(cql-interval? v) 'interval]
+    [(list? v) 'list]
+    [else 'other]))
 
 ;; cql-member? : CqlValue (Listof CqlValue) -> Boolean   null-aware membership
 (define (cql-member? x lst)
@@ -252,7 +309,7 @@
 ;; ---- living examples ----------------------------------------------------------------------------
 (module+ test
   (require (except-in rackunit test-equal?) (only-in fhirpath/decimal parse-decimal) (only-in fhirpath/quantity make-quantity)
-           (only-in fhirpath/temporal-ops parse-fp-date parse-fp-datetime) (only-in "../error.rkt" cql-error?))
+           (only-in fhirpath/temporal-ops parse-fp-date parse-fp-datetime) (only-in fhirpath/value fp-quantity) (only-in "../error.rkt" cql-error?))
   (define (dec s) (parse-decimal s)) (define (q v u) (make-quantity (dec v) u))
   (define (dt s) (parse-fp-datetime s))
   ;; ordering: one kind at a time, 'empty across kinds or when undecidable
@@ -260,6 +317,10 @@
   (check-equal? (cql-compare "b" "a") 1)
   (check-equal? (cql-compare (q "1" "m") (q "100" "cm")) 0)
   (check-equal? (cql-compare 1 "1") 'empty)
+  ;; a calendar word is a calendar unit, whoever built the quantity
+  (check-equal? (cql-compare (fp-quantity (dec "38") "weeks" #f) (q "37" "weeks")) 1)
+  (check-equal? (cql-equal (fp-quantity (dec "14") "days" #f) (q "2" "weeks")) 'true)
+  (check-equal? (cql-compare (fp-quantity (dec "2") "years" #f) (q "1" "year")) 1)
   (check-equal? (cql-compare (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15.000")) 'empty)   ; ms is its own precision
   (check-equal? (cql-compare (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:16.000")) -1)
   (check-equal? (total-compare (parse-fp-date "2012-10-05") (dt "2012-10-05T10")) -1)
@@ -303,5 +364,35 @@
   (check-equal? (drop-nulls (list 1 cql-null 2)) '(1 2))
   (check-equal? (dedup (list 1 2 1 3 2)) '(1 2 3))
   (check-equal? (dedup (list (dec "1.0") 1 cql-null cql-null)) (list (dec "1.0") cql-null))
+  ;; the keyed de-duplication is the pairwise one: over values of every kind, each beside values
+  ;; equal to it that are written otherwise (1 and 1.0; one instant in two zones; a tuple's fields
+  ;; in another order; a record read twice) and values that only look alike
+  (let* ([node (lambda (type data) (model-node #f type data))]
+         [values-of-kinds
+          (list 1 (dec "1.0") (dec "1.00") 2 "a" "b" #t #f cql-null cql-null
+                (dt "2024-03-05T10:30:15+00:00") (dt "2024-03-05T05:30:15-05:00") (dt "2024-03-05T10:30:15.000+00:00")
+                (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:31:15")
+                (parse-fp-date "2024-03-05") (parse-fp-date "2024-03-05") (parse-fp-date "2024-03") (parse-fp-date "2024-03-06")
+                (q "1" "m") (q "100" "cm") (q "1" "g")
+                (cql-code "a" "s" #f #f) (cql-code "a" "s" #f #f) (cql-code "a" "s" "1" #f)
+                (cql-concept (list (cql-code "a" "s" #f #f)) #f) (cql-concept (list (cql-code "a" "s" #f #f)) #f)
+                (cql-tuple (hash 'a 1 'b (dec "2.0"))) (cql-tuple (hash 'b 2 'a 1)) (cql-tuple (hash 'a 1 'b 3))
+                (cql-tuple (hash 'a cql-null)) (cql-tuple (hash 'a cql-null))
+                (cql-interval 1 5 #t #t) (cql-interval 1 5 #t #t) (cql-interval 1 6 #t #t)
+                (node "M.Encounter" (hasheq 'id "e1" 'status "finished")) (node "M.Encounter" (hasheq 'status "finished" 'id "e1"))
+                (node "M.Encounter" (hasheq 'id "e2" 'status "finished")) (node "M.Visit" (hasheq 'id "e1" 'status "finished"))
+                (list 1 2) (list 1 2) (list 2 1))]
+         [shuffled (lambda (seed) (parameterize ([current-pseudo-random-generator (make-pseudo-random-generator)])
+                                    (random-seed seed)
+                                    (sort (append values-of-kinds values-of-kinds) < #:key (lambda (_) (random)) #:cache-keys? #t)))])
+    (check-equal? (dedup values-of-kinds) (dedup/pairwise values-of-kinds))
+    (check-true (< (length (dedup values-of-kinds)) (length values-of-kinds)))
+    (for ([seed (in-range 20)])
+      (define xs (shuffled seed))
+      (check-equal? (dedup xs) (dedup/pairwise xs)))
+    ;; two equal values share a key
+    (for* ([a (in-list values-of-kinds)] [b (in-list values-of-kinds)]
+           #:when (or (cql-eq? a b) (and (cql-null? a) (cql-null? b))))
+      (check-equal? (dedup-key a) (dedup-key b))))
   (check-true (cql-member? cql-null (list 1 cql-null)))
   (check-false (member* 2 (list 1 3))))

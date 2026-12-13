@@ -124,7 +124,7 @@ define "Results": [Observation: "HbA1c code"] O where O.status in { 'final', 'am
 define "In Period": "Results" O where (O.effective as dateTime) during "Measurement Period"
 define "Latest In Period": Last("In Period" O sort by (effective as dateTime))
 define "Last Two": Take(("Results" O sort by (effective as dateTime) desc), 2)
-define "Mean Of Last Two": Avg("Last Two" O return (O.value as Quantity).value)
+define "Mean Of Last Two": Avg("Last Two" O return all (O.value as Quantity).value)
 define "Rising": ((First("Last Two").value as Quantity).value) > ((Last("Last Two").value as Quantity).value)
 define "Ever Above 9": exists ("Results" O where (O.value as Quantity) > 9 '%')
 ```
@@ -255,6 +255,12 @@ models:
   only the calendar words are written bare (`3 days`, `1 year`). `5 mg` is not CQL.
 - A define is null when you expected false: an operand was null (CQL's logic is three-valued).
   Explain it for that patient, or guard with `is null` / `Coalesce`.
+- A mean or a count comes out wrong where two rows hold the same value: a query's `return` drops
+  duplicates (`return` means `return distinct`). Write `return all` to keep every row, as the
+  mean above does.
+- `` `-` between two choices reads each as Integer ``: a warning. `A.value - B.value` of two
+  Observations does not say which type the values are, so each is read as an Integer and a
+  Quantity gives null. Say it: `(A.value as Quantity) - (B.value as Quantity)`.
 - A timing test on a choice element is never true: in a FHIR 4.0.1 library,
   `O.effective during "Measurement Period"` reads only a Period `effective` (the reference translator
   casts the choice to Period), so an Observation with `effectiveDateTime` gives null. Say which

@@ -163,8 +163,8 @@
 ;; lower-query : … Scope Gen -> Expr
 (define (lower-query sources lets rels where ret ret-distinct sort agg scope gen)
   (if (and (= 1 (length sources)) (null? lets) (null? rels) (not sort) (not agg))
-      (lower-simple-query (car sources) where ret (eq? ret-distinct #t) scope gen)
-      (lower-general-query sources lets rels where ret (eq? ret-distinct #t) sort agg scope gen)))
+      (lower-simple-query (car sources) where ret (distinct-return? ret ret-distinct) scope gen)
+      (lower-general-query sources lets rels where ret (distinct-return? ret ret-distinct) sort agg scope gen)))
 
 ;; lower-simple-query : (cons String ELM) ELM|#f ELM|#f Boolean Scope Gen -> Expr   interp.rkt's
 ;; compile-query: the source once; null is null; each item's where, then its return, in one loop
@@ -227,7 +227,7 @@
        (define results (ir-each 'map kept r3 (binds (var r3) (call 'cql.wrap value)) #f))
        (define r* (if distinct? (call 'cql.dedup results) results))
        (define sorted (if sort (lower-sort r* sort scope gen) r*))
-       (call 'cql.query-result (lit (= 1 (length sources))) (var (car ss)) sorted)]))
+       (apply call 'cql.query-result sorted (map var ss))]))
   (ir-let (for/list ([s (in-list ss)] [src (in-list sources)]) (list s (lower (cdr src) scope gen)))
           (ir-if (truth (apply call 'cql.any-null (map var ss)))
                  (call 'cql.null)

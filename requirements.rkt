@@ -32,6 +32,9 @@
   [library-requirements (->* (hash? (-> string? (or/c string? #f) (or/c string? #f)))
                              ((-> string? (or/c string? #f) (or/c hash? #f)))
                              (values (listof hash?) (listof hash?)))]
+  ;; effective-requirements : elm-json (listof name) (path version -> elm-json|#f) -> (listof DataRequirement)
+  ;; what the named definitions read, through whatever they reach (below)
+  [effective-requirements (-> hash? (listof string?) (-> string? (or/c string? #f) (or/c hash? #f)) (listof hash?))]
   ;; library-terminology : cql-library -> elm-json   the terminology sections of a library's ELM
   ;; (includes, codeSystems, valueSets, codes), read from its source with nothing translated
   [library-terminology (-> any/c hash?)]
@@ -48,16 +51,31 @@
 
 (define (library-requirements elm library-canonical [included (lambda (path version) #f)])
   (define lib (hash-ref elm 'library elm))
-  (define code-systems (defs lib 'codeSystems))
-  (define value-sets (defs lib 'valueSets))
+  (define (depends-on display resource) (hasheq 'type "depends-on" 'display display 'resource resource))
+  (define related
+    (append
+     (for*/list ([i (in-list (defs lib 'includes))]
+                 [c (in-value (library-canonical (hash-ref i 'path "") (hash-ref i 'version #f)))] #:when c)
+       (depends-on (format "Library ~a" (hash-ref i 'path "")) c))
+     (for/list ([cs (in-list (defs lib 'codeSystems))] #:when (string? (hash-ref cs 'id #f)))
+       (depends-on (format "Code system ~a" (hash-ref cs 'name "")) (versioned (hash-ref cs 'id) (hash-ref cs 'version #f))))
+     (for/list ([vs (in-list (defs lib 'valueSets))] #:when (string? (hash-ref vs 'id #f)))
+       (depends-on (format "Value set ~a" (hash-ref vs 'name "")) (versioned (hash-ref vs 'id) (hash-ref vs 'version #f))))))
+  (values related (remove-duplicates (map (requirement-in lib included) (retrieves lib)))))
+
+;; included-library : library-json alias|#f included -> library-json|#f   the library a reference
+;; is into: this one, or the one it includes under that alias
+(define (included-library in alias included)
+  (cond [(not alias) in]
+        [else (define i (findf (lambda (i) (equal? (hash-ref i 'localIdentifier (hash-ref i 'path #f)) alias)) (defs in 'includes)))
+              (define other (and i (included (hash-ref i 'path "") (hash-ref i 'version #f))))
+              (and other (hash-ref other 'library other))]))
+
+;; requirement-in : library-json included -> (Retrieve -> DataRequirement)   a retrieve of that
+;; library as a DataRequirement: the type, the profile retrieved, the code filter
+(define (requirement-in lib included)
   (define (named ds name) (findf (lambda (d) (equal? (hash-ref d 'name #f) name)) ds))
-  ;; home : library-json alias|#f -> library-json|#f   the library a reference is into: this one,
-  ;; or the one it includes under that alias
-  (define (home in alias)
-    (cond [(not alias) in]
-          [else (define i (findf (lambda (i) (equal? (hash-ref i 'localIdentifier (hash-ref i 'path #f)) alias)) (defs in 'includes)))
-                (define other (and i (included (hash-ref i 'path "") (hash-ref i 'version #f))))
-                (and other (hash-ref other 'library other))]))
+  (define (home in alias) (included-library in alias included))
   ;; value-set : reference -> canonical|#f ; coding : reference -> (hasheq code [system] [display])|#f
   ;; what a ValueSetRef or a CodeRef names, in the library it is declared in
   (define (value-set ref)
@@ -75,16 +93,6 @@
                                          (cons 'display (hash-ref c 'display #f))))]
                       #:when (string? (cdr kv)))
              (hash-set h (car kv) (cdr kv)))))
-  (define (depends-on display resource) (hasheq 'type "depends-on" 'display display 'resource resource))
-  (define related
-    (append
-     (for*/list ([i (in-list (defs lib 'includes))]
-                 [c (in-value (library-canonical (hash-ref i 'path "") (hash-ref i 'version #f)))] #:when c)
-       (depends-on (format "Library ~a" (hash-ref i 'path "")) c))
-     (for/list ([cs (in-list code-systems)] #:when (string? (hash-ref cs 'id #f)))
-       (depends-on (format "Code system ~a" (hash-ref cs 'name "")) (versioned (hash-ref cs 'id) (hash-ref cs 'version #f))))
-     (for/list ([vs (in-list value-sets)] #:when (string? (hash-ref vs 'id #f)))
-       (depends-on (format "Value set ~a" (hash-ref vs 'name "")) (versioned (hash-ref vs 'id) (hash-ref vs 'version #f))))))
   ;; code-filter : Retrieve -> (listof codeFilter)   by value set, or by the code a CodeRef names
   ;; (alone, or as the list a retrieve by one code is written with); none without a code path
   (define (code-filter r)
@@ -100,14 +108,43 @@
          (and c (hasheq 'code (list c)))]
         [_ #f]))
     (if (and path by) (list (hash-set by 'path path)) '()))
-  (define (requirement r)
+  (lambda (r)
     (define type (last (regexp-split #rx"[}]" (hash-ref r 'dataType ""))))
     (for/fold ([dr (hasheq 'type type)])
               ([kv (in-list (list (cons 'profile (let ([t (hash-ref r 'templateId #f)]) (if (string? t) (list t) '())))
                                   (cons 'codeFilter (code-filter r))))]
                #:when (pair? (cdr kv)))
-      (hash-set dr (car kv) (cdr kv))))
-  (values related (remove-duplicates (map requirement (retrieves lib)))))
+      (hash-set dr (car kv) (cdr kv)))))
+
+;; effective-requirements : elm-json (listof name) included -> (listof DataRequirement)
+;; what the NAMED definitions read: their retrieves and those of every definition and function
+;; they reach, in this library and in the ones it includes — each retrieve stated in the library
+;; that writes it, each definition visited once. `included` answers an included library's ELM
+;; whole (its statements are followed). This is what a Measure needs (its criteria name the
+;; definitions): a library's other definitions, and the helpers nothing reaches, ask for nothing.
+(define (effective-requirements elm names included)
+  (define seen (make-hash))                               ; (cons library-json name) -> #t
+  (define found '())                                      ; newest first
+  (define (visit lib name)
+    (unless (hash-ref seen (cons lib name) #f)
+      (hash-set! seen (cons lib name) #t)
+      (define requirement (requirement-in lib included))
+      (for ([d (in-list (defs lib 'statements))] #:when (equal? (hash-ref d 'name #f) name))   ; a function: every overload
+        (let walk ([x (hash-ref d 'expression #f)])
+          (cond
+            [(hash? x)
+             (case (hash-ref x 'type #f)
+               [("Retrieve") (set! found (cons (requirement x) found))]
+               [("ExpressionRef" "FunctionRef")
+                (define target (included-library lib (hash-ref x 'libraryName #f) included))
+                (when (and target (string? (hash-ref x 'name #f))) (visit target (hash-ref x 'name)))]
+               [else (void)])
+             (for ([k (in-list (sort (hash-keys x) symbol<?))]) (walk (hash-ref x k)))]
+            [(list? x) (for-each walk x)]
+            [else (void)])))))
+  (define lib (hash-ref elm 'library elm))
+  (for ([n (in-list names)]) (visit lib n))
+  (remove-duplicates (reverse found)))
 
 ;; library-terminology : cql-library -> elm-json   see the contract
 (define (library-terminology ast)
@@ -216,6 +253,31 @@
                 (list (hasheq 'type "depends-on" 'display "Library Helpers" 'resource "http://x/Library/Helpers|1.0")
                       (hasheq 'type "depends-on" 'display "Code system LOINC" 'resource "http://loinc.org")
                       (hasheq 'type "depends-on" 'display "Value set Labs" 'resource "http://x/ValueSet/labs|1.0.0")))
+  ;; what named definitions read: through the definitions and functions they reach, here and in an
+  ;; included library (its retrieve's filter resolved there); what nothing reaches is not asked for
+  (let* ([ref (lambda (name [lib #f]) (let ([h (hasheq 'type "ExpressionRef" 'name name)]) (if lib (hash-set h 'libraryName lib) h)))]
+         [helpers (hasheq 'library
+                          (hasheq 'valueSets (hasheq 'def (list (hasheq 'name "Visits" 'id "http://x/ValueSet/visits")))
+                                  'statements
+                                  (hasheq 'def (list (hasheq 'name "Seen" 'type "FunctionDef"
+                                                             'expression (hasheq 'type "Retrieve" 'dataType "{http://hl7.org/fhir}Encounter"
+                                                                                 'codeProperty "type" 'codes (hasheq 'type "ValueSetRef" 'name "Visits")))
+                                                     (hasheq 'name "Unused"
+                                                             'expression (hasheq 'type "Retrieve" 'dataType "{http://hl7.org/fhir}Procedure"))))))]
+         [main (hasheq 'library
+                       (hash-set (hash-ref elm 'library) 'statements
+                                 (hasheq 'def (append (hash-ref (hash-ref (hash-ref elm 'library) 'statements) 'def)
+                                                      (list (hasheq 'name "Numerator"
+                                                                    'expression (hasheq 'type "And"
+                                                                                        'operand (list (ref "Tested")
+                                                                                                       (hasheq 'type "FunctionRef" 'name "Seen" 'libraryName "H"))))
+                                                            (hasheq 'name "Loop" 'expression (ref "Loop")))))))]
+         [included (lambda (path version) (and (equal? path "Helpers") helpers))])
+    (check-equal? (effective-requirements main '("Numerator") included)
+                  (list (hasheq 'type "Observation" 'profile '("http://hl7.org/fhir/StructureDefinition/Observation")
+                                'codeFilter (list (hasheq 'path "code" 'code (list (hasheq 'system "http://loinc.org" 'code "4548-4")))))
+                        (hasheq 'type "Encounter" 'codeFilter (list (hasheq 'path "type" 'valueSet "http://x/ValueSet/visits")))))
+    (check-equal? (effective-requirements main '("Loop" "Nothing") included) '()))
   (check-equal? data
                 (list (hasheq 'type "Observation" 'profile '("http://hl7.org/fhir/StructureDefinition/Observation")
                               'codeFilter (list (hasheq 'path "code" 'code (list (hasheq 'system "http://loinc.org" 'code "4548-4")))))

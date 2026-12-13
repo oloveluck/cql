@@ -17,6 +17,7 @@
          (only-in cql/compile compile-library current-library-resolver)
          (only-in cql/elm/json elm->jsexpr)
          cql/run
+         (only-in cql/value cql-null?)
          (only-in fhir/result/result ok? ok-value))
 
 (define-runtime-path libdir "vendor/qicore-2024/elm-corpus/ecqm-content-qicore-2024")
@@ -42,6 +43,9 @@
   (list (hasheq 'resourceType "Patient" 'id "p")
         (obs "in-vs" (hasheq 'coding (list (hasheq 'system "http://loinc.org" 'code "8480-6")))
              (hasheq 'valueCodeableConcept (hasheq 'coding (list (hasheq 'system "http://snomed.info/sct" 'code "1")))))
+        ;; cancelled and coded in the value set: an ObservationNotDone by its code
+        (obs "cancelled-in-vs" (hasheq 'coding (list (hasheq 'system "http://loinc.org" 'code "8480-6")))
+             (hasheq 'status "cancelled"))
         (obs "not-done" (hasheq 'extension (list (hasheq 'url not-done-url 'valueCanonical "http://example.org/vs/bp")))
              (hasheq 'status "cancelled"))
         (obs "not-done-other" (hasheq 'extension (list (hasheq 'url not-done-url 'valueCanonical "http://example.org/vs/other")))
@@ -74,10 +78,13 @@
 
 (test-case "a QI-Core library runs over FHIR JSON"
   (define rl (run qicore data (list vs)))
-  ;; in the value set by code, or not done for it — not a record not done for another value set
-  (check-equal? (rlib-value rl "NotDone") '("in-vs" "not-done"))
-  ;; a plain retrieve matches by code only; its value reads through ToValue
-  (check-equal? (format "~a" (rlib-value rl "Done")) "(#(struct:cql-concept (#(struct:cql-code 1 http://snomed.info/sct #f #f)) #f))")
+  ;; in the value set by code, or not done for it — not a record not done for another value set,
+  ;; and not a record the profile does not describe: ObservationNotDone fixes `status` to
+  ;; cancelled (model/qicore-4.1.1.pins.rktd), so the final observation of that code is no such record
+  (check-equal? (rlib-value rl "NotDone") '("cancelled-in-vs" "not-done"))
+  ;; a plain retrieve matches by code only (the Observation profile fixes nothing); its value reads through ToValue
+  (check-equal? (format "~a" (filter (lambda (v) (not (cql-null? v))) (rlib-value rl "Done")))
+                "(#(struct:cql-concept (#(struct:cql-code 1 http://snomed.info/sct #f #f)) #f))")
   (check-equal? (format "~a" (rlib-value rl "Days")) "(#(struct:fp-decimal 90 0))")
   (check-equal? (rlib-value rl "Unit") "g"))
 

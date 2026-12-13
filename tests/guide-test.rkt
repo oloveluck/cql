@@ -133,3 +133,28 @@
   (check-equal? (map diagnostic-severity warnings) '(warning))
   (check-equal? (loc-line (diagnostic-loc (car warnings))) 6)
   (check-regexp-match #rx"Bare.*dateTime" (diagnostic-message (car warnings))))
+
+(test-case "`return` drops duplicates and two bare choices are read as Integers, as the guide says"
+  (define lib (string-append "library R version '1'\nusing FHIR version '4.0.1'\ninclude FHIRHelpers version '4.0.1' called FHIRHelpers\n"
+                             "context Patient\n"
+                             "define Rows: [Observation] O sort by id.value\n"
+                             "define Mean: Avg(Rows O return (O.value as Quantity).value)\n"
+                             "define MeanAll: Avg(Rows O return all (O.value as Quantity).value)\n"
+                             "define Bare: Last(Rows).value - First(Rows).value\n"
+                             "define Cast: (Last(Rows).value as Quantity) - (First(Rows).value as Quantity)\n"))
+  (define (reading id n)
+    (hasheq 'resourceType "Observation" 'id id 'subject (hasheq 'reference "Patient/p")
+            'valueQuantity (hasheq 'value n 'unit "%" 'system "http://unitsofmeasure.org" 'code "%")))
+  (define rl (load-runtime-library (ok-value (parse-cql lib)) #:resolver bundled
+                                   #:data (resources->data (list (hasheq 'resourceType "Patient" 'id "p")
+                                                                 (reading "a" 8.0) (reading "b" 8.0) (reading "c" 9.5)))))
+  ;; three readings, two of them 8.0: distinct values 8.0 and 9.5
+  (check-equal? (render (rlib-value rl "Mean")) "8.75")
+  (check-equal? (render (rlib-value rl "MeanAll")) "8.5")
+  (check-equal? (render (rlib-value rl "Bare")) "null")
+  (check-equal? (render (rlib-value rl "Cast")) "1.5 '%'")
+  (define-values (elm errors warnings)
+    (parameterize ([current-library-resolver bundled]) (compile-library/diagnostics (ok-value (parse-cql lib)))))
+  (check-equal? errors '())
+  (check-equal? (map (lambda (w) (loc-line (diagnostic-loc w))) warnings) '(8))
+  (check-regexp-match #rx"`-` between two choices reads each as Integer" (diagnostic-message (car warnings))))

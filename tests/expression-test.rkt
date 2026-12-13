@@ -116,9 +116,10 @@
 (check-equal? (exn:fail:expression-kind missing) 'no-definition)
 (check-regexp-match #rx"no definition \"Has A1\" [(]did you mean `Has A1c`[?][)]" (exn-message missing))
 
-;; a function's name is known when prepared, and says what it is when asked for a value
+;; a function's name is known when prepared; its value is the function, applied to CQL values (a
+;; Measure's observation names one: cql/scoring applies it to each member of a population)
 (define doubled (ask "text/cql-identifier" "Doubled"))
-(check-exn #rx"\"Doubled\" is a function of the Library" (lambda () (run-expression doubled (for-patient "ann"))))
+(check-equal? ((run-expression doubled (for-patient "ann")) 21) 42)
 ;; `text/cql` that is neither a definition nor an expression says both
 (define neither (with-handlers ([exn:fail:expression? values]) (ask "text/cql" "Has A1")))
 (check-equal? (exn:fail:expression-kind neither) 'no-definition)

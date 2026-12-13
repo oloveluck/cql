@@ -5,8 +5,8 @@
 ;;; languages is asked.
 ;;;
 ;;;   text/cql-identifier   the name of a definition of a Library (a parameter's or a term's name
-;;;                         reads as that too; a function's name is known, and has a value only
-;;;                         when applied). `Lib.Name` names a definition of another Library the
+;;;                         reads as that too; a function's name is the function: a Racket
+;;;                         procedure of the values it is applied to). `Lib.Name` names a definition of another Library the
 ;;;                         holder lists, by that Library's name.
 ;;;   text/cql-expression   CQL read IN the Library, as one more definition of it would be; with no
 ;;;                         Library, an expression that needs none
@@ -46,7 +46,7 @@
          (only-in "elm/read.rkt" json->elm exn:fail:elm-read?)
          (only-in "library.rkt" computable-library)
          (only-in "requirements.rkt" library-terminology)
-         (only-in "interp.rkt" eval-elm make-ienv rlib-eval coded-data)
+         (only-in "interp.rkt" eval-elm make-ienv rlib-eval rlib-call coded-data)
          (only-in "value.rkt" current-evaluation-offset)
          (only-in "error.rkt" cql-error-string cql-error?)
          (only-in "run.rkt" caching-resolver library-linker valuesets->terminology bundled-library rlib-value truthy?
@@ -327,11 +327,12 @@
   (define names (definition-names h))
   (cond
     [(member name names) (lambda (run-ctx) (rlib-value (runtime-of h run-ctx) name))]
-    ;; a function's name (a measure observation's criteria): it has a value only when applied
+    ;; a function's name (a measure observation's criteria): its value is the function, a
+    ;; procedure of the values it is applied to (each member of a population)
     [(member name (function-names h))
-     (lambda (_ctx)
-       (raise-user-error 'cql "~s is a function of the Library: it is applied to each member of a population, which is not done here yet"
-                         name))]
+     (lambda (run-ctx)
+       (define rl (runtime-of h run-ctx))
+       (lambda args (rlib-call rl name args)))]
     ;; Lib.Name: a definition of another Library the holder lists, by that Library's name
     [(for/or ([key (in-list (scope-libraries sc))])
        (define lib-name (last (string-split (canonical-url key) "/")))

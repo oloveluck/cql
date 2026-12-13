@@ -109,7 +109,12 @@
   ;; parameter's expression walks, its filters and functions left out
   [search-path->paths (-> string? (listof string?))]
   [model-resolve-type  (-> model? string? (or/c string? #f))]
-  [find-profile-class  (-> string? (or/c (cons/c model? string?) #f))]))
+  [find-profile-class  (-> string? (or/c (cons/c model? string?) #f))]
+  ;; model-profile-pins : model identifier -> (listof (list element value required?))   what the
+  ;; profile a class of the model names fixes at its own elements (model/profile-pins.rkt), from
+  ;; the `<same name>.pins.rktd` the model file was loaded with; '() when it fixes nothing
+  [model-profile-pins  (-> model? string? list?)]
+  [set-model-pins!     (-> model? list? void?)]))
 
 (struct class-info (name base identifier label primary-code-path retrievable? elements relationships targets searches target) #:transparent)
 (struct context-info (name key-element birth-date-element type) #:transparent)
@@ -167,14 +172,26 @@
             representation target-url)]
     [(_ _ _) (error 'form->model "not a ModelForm: model ~a" name)]))
 ;; load-model : path [#:representation path] -> Model   a ModelForm (.rktd) or ModelInfo (.xml,
-;; .xml.gz) file, with its representation: the file given, else `<same name>.representation.rktd`
+;; .xml.gz) file, with its representation: the file given, else `<same name>.representation.rktd`;
+;; and with what its profiles fix, when `<same name>.pins.rktd` is there
 (define (load-model path #:representation [rep-file #f])
   (define p (if (path? path) (path->string path) path))
   (define form (if (regexp-match? #rx"[.]rktd$" p)
                    (call-with-input-file p read)
                    ((dynamic-require 'cql/model/modelinfo-xml 'read-modelinfo-xml) p)))
   (define sidecar (or rep-file (string-append (regexp-replace #rx"[.](rktd|xml|xml[.]gz)$" p "") ".representation.rktd")))
-  (form->model form (and (file-exists? sidecar) (call-with-input-file sidecar read))))
+  (define pins-file (string-append (regexp-replace #rx"[.](rktd|xml|xml[.]gz)$" p "") ".pins.rktd"))
+  (define m (form->model form (and (file-exists? sidecar) (call-with-input-file sidecar read))))
+  (when (file-exists? pins-file) (set-model-pins! m (call-with-input-file pins-file read)))
+  m)
+
+;; what each model's profiles fix: model -> (hash identifier -> (listof Pin)). Beside the model, not
+;; in it: a ModelInfo document says nothing of fixed values; they are read from the guide's package.
+(define pins-of (make-weak-hasheq))
+(define (set-model-pins! m pins)
+  (hash-set! pins-of m (for/hash ([p (in-list pins)]) (values (car p) (cdr p)))))
+(define (model-profile-pins m identifier)
+  (hash-ref (hash-ref pins-of m (hash)) identifier '()))
 
 ;; ---- the registry ---------------------------------------------------------------------------
 ;; (cons name version) -> model | promise ; models by url
@@ -218,7 +235,7 @@
   (for*/list ([d (in-list (current-model-directories))] #:when (directory-exists? d)
               [f (in-list (directory-list d #:build? #t))]
               #:when (regexp-match? #rx"[.](xml|xml[.]gz|rktd)$" (path->string f))
-              #:unless (regexp-match? #rx"[.]representation[.]rktd$" (path->string f))
+              #:unless (regexp-match? #rx"[.](representation|pins)[.]rktd$" (path->string f))
               [m (in-value (hash-ref! file-models (path->string (simplify-path (path->complete-path f)))
                                       (lambda () (with-handlers ([exn:fail? (lambda (_) #f)]) (load-model f)))))]
               #:when m)

@@ -172,8 +172,8 @@
          (lambda (ctx s distinct? r)
            (define r1 (if distinct? (dedup r) r))
            (cond [(list? s) r1] [(pair? r1) (car r1)] [else cql-null])))
-   (list 'cql.query-result 3 3 '(pure)         ; a query's result: a scalar one-source query answers one value
-         (lambda (ctx single? s r) (if (and single? (not (list? s))) (if (pair? r) (car r) cql-null) r)))
+   (list 'cql.query-result 2 +inf.0 '(pure)    ; a query's result: sources that are all single values answer one value
+         (lambda (ctx r . ss) (if (ormap list? ss) r (if (pair? r) (car r) cql-null))))
    (list 'cql.dedup 1 1 '(pure) (lambda (ctx r) (dedup r)))
    (list 'cql.row 0 +inf.0 '(pure) (lambda (ctx . vs) (list->vector vs)))
    (list 'cql.row-ref 2 2 '(pure) (lambda (ctx r i) (vector-ref r i)))

@@ -9,7 +9,7 @@
 (require (only-in racket/list append-map)
          (only-in fhirpath/decimal fp-decimal? parse-decimal decimal->exact)
          (only-in fhirpath/value fp-long fp-long? fp-long-v fp-quantity fp-quantity? fp-quantity-value fp-quantity-unit)
-         (only-in fhirpath/temporal-ops moment? moment-prec moment-plus)
+         (only-in fhirpath/temporal-ops moment moment? moment-kind moment-prec moment-plus)
          "../value.rkt" "base.rkt" "temporal.rkt" "arith.rkt" "compare.rkt")
 
 (provide make-interval-value point-succ point-pred point-step int-guard-overflow? iv-start iv-end iv-width iv-point collapse-intervals merge-iv >=? cmp-low cmp-high expand-interval expand-step expand-points point-le? step-scale expand-one number-point? ->exactnum num->cql interval-timing or-null and3 starts-strictly-before ends-strictly-after trunc-iv trunc-pt cmp-endpoints le-or-null ge-or-null rel-before rel-after rel-overlaps unknown-interval? rel-meets start-contains end-contains rel-includes rel-starts rel-ends timing-op-eval list-timing in-op point-in-interval set-op interval-set-op merge-iv2 step-or-fail)
@@ -82,15 +82,34 @@
 (define (int-guard-overflow? n) (or (< n INT-MIN) (> n INT-MAX)))
 
 ;; start of / end of : the effective first/last point (open bound -> successor/predecessor)
+;; start, end and width. A bound that is not there and CLOSED is the type's least or greatest value
+;; (the specification's Start and End; the type is the other bound's); one that is open is unknown.
 (define (iv-start iv)
-  (cond [(not (cql-interval? iv)) cql-null] [(not (iv-low iv)) cql-null]
+  (cond [(not (cql-interval? iv)) cql-null]
+        [(not (iv-low iv)) (or (and (iv-loc iv) (iv-high iv) (extreme-like (iv-high iv) 'min)) cql-null)]
         [(iv-loc iv) (iv-low iv)] [else (or (point-succ (iv-low iv)) (iv-low iv))]))
 (define (iv-end iv)
-  (cond [(not (cql-interval? iv)) cql-null] [(not (iv-high iv)) cql-null]
+  (cond [(not (cql-interval? iv)) cql-null]
+        [(not (iv-high iv)) (or (and (iv-hic iv) (iv-low iv) (extreme-like (iv-low iv) 'max)) cql-null)]
         [(iv-hic iv) (iv-high iv)] [else (or (point-pred (iv-high iv)) (iv-high iv))]))
 (define (iv-width iv)
-  (cond [(not (cql-interval? iv)) cql-null] [(or (not (iv-low iv)) (not (iv-high iv))) cql-null]
-        [else (sub-values (iv-high iv) (iv-low iv))]))
+  (cond [(not (cql-interval? iv)) cql-null]
+        [else (define s (iv-start iv)) (define e (iv-end iv))
+              (if (or (cql-null? s) (cql-null? e)) cql-null (sub-values e s))]))
+
+;; extreme-like : value 'min|'max -> value|#f   the least or greatest value of the value's type
+(define (extreme-like v which)
+  (define min? (eq? which 'min))
+  (cond [(exact-integer? v) (if min? -2147483648 2147483647)]
+        [(fp-long? v) (fp-long (if min? -9223372036854775808 9223372036854775807))]
+        [(fp-decimal? v) (parse-decimal (if min? "-99999999999999999999.99999999" "99999999999999999999.99999999"))]
+        [(moment? v)
+         (case (moment-kind v)
+           [(dateTime) (if min? (moment 'dateTime 1 1 1 0 0 0 "000" 0 6) (moment 'dateTime 9999 12 31 23 59 59 "999" 0 6))]
+           [(date) (if min? (moment 'date 1 1 1 #f #f #f #f #f 3) (moment 'date 9999 12 31 #f #f #f #f #f 3))]
+           [(time) (if min? (moment 'time #f #f #f 0 0 0 "000" #f 6) (moment 'time #f #f #f 23 59 59 "999" #f 6))]
+           [else #f])]
+        [else #f]))
 (define (iv-point iv)
   (cond [(not (cql-interval? iv)) cql-null]
         [(let ([s (iv-start iv)] [e (iv-end iv)]) (and (not (cql-null? s)) (equal? (cql-compare s e) 0))) (iv-start iv)]
@@ -205,17 +224,19 @@
     [(after) (rel-after (trunc-iv a prec) (trunc-iv b prec))]
     [(same-or-before) (let ([c (cmp-endpoints (hi-pt (trunc-iv a prec)) (lo-pt (trunc-iv b prec)))]) (le-or-null c))]
     [(same-or-after) (let ([c (cmp-endpoints (lo-pt (trunc-iv a prec)) (hi-pt (trunc-iv b prec)))]) (ge-or-null c))]
-    [(meets) (or-null (rel-meets a b) (rel-meets b a))]
-    [(meets-before) (rel-meets a b)]
-    [(meets-after) (rel-meets b a)]
-    [(overlaps) (rel-overlaps a b)]
+    ;; a precision (`overlaps day of`) truncates both operands to it first, for every relation
+    [(meets) (let ([a (trunc-iv a prec)] [b (trunc-iv b prec)]) (or-null (rel-meets a b) (rel-meets b a)))]
+    [(meets-before) (rel-meets (trunc-iv a prec) (trunc-iv b prec))]
+    [(meets-after) (rel-meets (trunc-iv b prec) (trunc-iv a prec))]
+    [(overlaps) (rel-overlaps (trunc-iv a prec) (trunc-iv b prec))]
     ;; A overlaps before B: A overlaps B AND A starts before B starts
-    [(overlaps-before) (and3 (rel-overlaps a b) (starts-strictly-before a b))]
+    [(overlaps-before) (let ([a (trunc-iv a prec)] [b (trunc-iv b prec)])
+                         (and3 (rel-overlaps a b) (starts-strictly-before a b)))]
     ;; A overlaps after B: A overlaps B AND A ends after B ends
-    [(overlaps-after) (and3 (rel-overlaps a b) (ends-strictly-after a b))]
-    [(starts) (rel-starts a b)]
-    [(ends) (rel-ends a b)]
-    ;; precision-qualified inclusion truncates both operands to the precision first
+    [(overlaps-after) (let ([a (trunc-iv a prec)] [b (trunc-iv b prec)])
+                        (and3 (rel-overlaps a b) (ends-strictly-after a b)))]
+    [(starts) (rel-starts (trunc-iv a prec) (trunc-iv b prec))]
+    [(ends) (rel-ends (trunc-iv a prec) (trunc-iv b prec))]
     [(includes) (rel-includes (trunc-iv a prec) (trunc-iv b prec) #f)]
     [(properly-includes) (rel-includes (trunc-iv a prec) (trunc-iv b prec) #t)]
     [(included-in) (rel-includes (trunc-iv b prec) (trunc-iv a prec) #f)]
@@ -382,12 +403,12 @@
 
 ;; ---- living examples ----------------------------------------------------------------------------
 (module+ test
-  (require rackunit (only-in fhirpath/quantity make-quantity) (only-in fhirpath/temporal-ops parse-fp-date moment->string)
+  (require rackunit (only-in fhirpath/quantity make-quantity) (only-in fhirpath/temporal-ops parse-fp-date parse-fp-datetime moment->string)
            (only-in "../error.rkt" cql-error? cql-error-message))
   ;; fails? : regexp -> (Any -> Boolean)   a cql-error whose message matches (the interpreter raises a value, not an exn)
   (define ((fails? rx) e) (and (cql-error? e) (regexp-match? rx (cql-error-message e))))
   (define (iv l h [lc #t] [hc #t]) (cql-interval l h lc hc))
-  (define (d s) (parse-fp-date s))
+  (define (d s) (parse-fp-date s)) (define (dt s) (parse-fp-datetime s))
   ;; construction closes open bounds of a discrete type; crossing bounds are an error
   (check-equal? (make-interval-value 1 5 #f #f) (iv 2 4))
   (check-equal? (make-interval-value (parse-decimal "1.0") 2 #f #t) (iv (parse-decimal "1.00000001") 2))
@@ -412,6 +433,12 @@
   (check-equal? (interval-timing 'overlaps-before #f (iv 1 3) (iv 2 5)) #t)
   (check-equal? (interval-timing 'before 'month (iv (d "2024-01-10") (d "2024-01-20")) (iv (d "2024-01-25") (d "2024-02-01"))) #f)
   (check-equal? (interval-timing 'before #f (iv (d "2024-01-10") (d "2024-01-20")) (iv (d "2024-01-25") (d "2024-02-01"))) #t)
+  ;; a precision is applied to every relation: two intervals of one day that do not share an hour
+  ;; overlap `day of`, and an interval ending the day before another begins meets it `day of`
+  (check-equal? (interval-timing 'overlaps #f (iv (dt "2025-07-15T23:59:00") #f) (iv (dt "2025-07-15T08:00:00") (dt "2025-07-15T08:35:00"))) #f)
+  (check-equal? (interval-timing 'overlaps 'day (iv (dt "2025-07-15T23:59:00") #f) (iv (dt "2025-07-15T08:00:00") (dt "2025-07-15T08:35:00"))) #t)
+  (check-equal? (interval-timing 'meets-before 'day (iv (dt "2025-07-13T08:00:00") (dt "2025-07-14T10:00:00")) (iv (dt "2025-07-15T08:00:00") (dt "2025-07-16T08:00:00"))) #t)
+  (check-equal? (interval-timing 'starts 'day (iv (dt "2025-07-15T09:00:00") (dt "2025-07-15T10:00:00")) (iv (dt "2025-07-15T08:00:00") (dt "2025-07-16T08:00:00"))) #t)
   ;; membership
   (check-equal? (point-in-interval 3 (iv 1 5)) #t) (check-equal? (point-in-interval 5 (iv 1 5 #t #f)) #f)
   (check-equal? (point-in-interval 9 (iv 1 #f)) #t) (check-equal? (point-in-interval 1 (iv #f #f)) #f)
