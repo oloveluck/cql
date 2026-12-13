@@ -34,6 +34,8 @@
          (only-in fhir/release release-in-force release-name)
          (only-in fhir/r4/operations evaluate-measure-definition Measure-data-requirements-definition
                   collect-data-definition care-gaps-definition)
+         (only-in fhir/kernel/extension-definition extension-json/parts)
+         (only-in "guides/cqfm/extensions.rkt" ext:cqf-measureInfo)
          (only-in net/base64 base64-decode)
          (only-in racket/random crypto-random-bytes)
          (only-in "requirements.rkt" effective-requirements)
@@ -238,7 +240,6 @@
 ;; its codings, anything else as text, as a stratum's value is written), FHIR's cqf-measureInfo
 ;; saying the Measure and which supplementalData — each named among `evaluatedResource`.
 (define population-system "http://terminology.hl7.org/CodeSystem/measure-population")
-(define measure-info-url "http://hl7.org/fhir/StructureDefinition/cqf-measureInfo")
 (define (measure-report measure groups totals start end #:type [type "population"] #:subject [subject #f]
                         #:supplemental [supplemental '()])
   (define measure-url (or (hash-ref measure 'url #f) (string-append "Measure/" (hash-ref measure 'id ""))))
@@ -247,9 +248,8 @@
       (define sd (car of))
       (define name (or (hash-ref sd 'id #f) (hash-ref (hash-ref sd 'criteria (hasheq)) 'expression #f) (format "~a" (add1 i))))
       (hasheq 'resourceType "Observation" 'id (format "sde-~a-~a" (add1 i) (add1 k)) 'status "final"
-              'extension (list (hasheq 'url measure-info-url
-                                       'extension (list (hasheq 'url "measure" 'valueCanonical measure-url)
-                                                        (hasheq 'url "populationId" 'valueString name))))
+              'extension (list (extension-json/parts ext:cqf-measureInfo
+                                                     (list (cons "measure" measure-url) (cons "populationId" name))))
               'code (hash-ref sd 'code (hasheq 'text name))
               'valueCodeableConcept (value-concept v))))
   (define lists '())                                      ; the contained Lists, newest first

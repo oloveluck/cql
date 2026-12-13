@@ -1509,8 +1509,8 @@ operators, `if`/`case`. Layers:
     which entries carry the type, and six are named as the published result's own
     (`tests/evaluate-operation-test.rkt` says each: partial times written without seconds, a
     definition's name misspelt there, an extension the example Patient does not hold).
-  - **`Library/$evaluate` and `$cql`** (`operations.rkt`, on the guide's OperationDefinitions in
-    `definitions/`; registered, loaded by name by fhir-mcp, fhir-server and the tools). The
+  - **`Library/$evaluate` and `$cql`** (`operations.rkt`, on the guide's OperationDefinitions —
+    generated from its package since 2026-12-13, the last section; registered, loaded by name by fhir-mcp, fhir-server and the tools). The
     Library by `url`, `library` or as the subject; `subject`, `expression` (names), `parameters`,
     `data` (a Bundle read before the data source: the foundation's `layered-data-source`),
     `useServerData`, `includePrivate`; the endpoints and `prefetchData` are refused by name. A
@@ -1719,3 +1719,35 @@ operators, `if`/`case`. Layers:
     subject is no Patient (WHO's IMMZIND44, a library in `context Immunization`, is evaluated once
     a patient); `$collect-data` narrows by type, not by code; `$care-gaps` takes no `status`
     filter and no program; cumulative ("summary of summaries") reports.
+
+- **What the two guides' packages state is generated, not typed** (2026-12-13; the owner, of the
+  forms work in the fhir repository: "Is the spec being implemented by hand? I thought the IG
+  packages should be downloaded and used to generate the implementation?"). Phases C and E had
+  done by hand what a package carries: two OperationDefinitions copied into `definitions/`, and
+  the urls and `value[x]` keys of eleven extensions typed as strings in three modules.
+  - **target.rkt** (`racket -l cql/target` regenerates, `racket -l cql/target check` checks): two
+    targets of the foundation's `fhir/codegen/guide`. `guides/cql/` from "Using CQL with FHIR"
+    2.0.0 (`operations.rkt`: `evaluate-definition`, `cql-definition`; `extensions.rkt`: the 22
+    extensions its profiles use, with `quantity-precision`, which the value mapping writes).
+    `guides/cqfm/` from the Quality Measure guide 5.0.0 (its `$package` definition; 33
+    extensions: its own cqfm-*, and `cqf-measureInfo` and `cqf-criteriaReference` from the
+    extensions package). The packages are fhir-spec's (`inputs/` for the CQL guide and the
+    extensions package). Generated files carry the banner and are never edited.
+  - **The hand-written code names a definition, never a url**: operations.rkt takes the two
+    OperationDefinitions from the generated module (`definitions/` is gone); fhir-values.rkt
+    writes and reads `cqf-cqlType`, `cqf-isEmptyList`, `cqf-isEmptyTuple`, `data-absent-reason`
+    and `quantity-precision` by their definitions (`extension-json`, `extension-value`,
+    `extensions-of` of fhir/kernel/extension-definition: the value key is the definition's
+    type); measure.rkt builds a supplemental Observation's `cqf-measureInfo` from its parts;
+    scoring.rkt reads `cqfm-scoring`, `cqfm-populationBasis`, `cqfm-aggregateMethod` and a
+    criteria reference under either spelling a package defines.
+  - **One reading dropped, said**: scoring.rkt had also accepted `cqf-scoring`,
+    `cqf-populationBasis` and `cqf-aggregateMethod` under `http://hl7.org/fhir/StructureDefinition/`
+    — urls typed by guess, which no package here defines and no content uses (the 71 eCQMs and the vendored corpora write the four `cqfm-` urls 214 times and the others
+    never).
+    When an extensions package that defines them is an input, they are an `also` of the target.
+  - `tests/guides-generated-test.rkt`: guides/ is a fresh generation (skipped with a note where a
+    package is not installed); the four modules hold no extension url as text.
+  - Every answer is what it was: the modules' own tests, the evaluate-operation test (the guide's
+    published example), the measure tests and fhir-examples' ecosystem tests.
+

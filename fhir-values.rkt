@@ -38,6 +38,9 @@
          (only-in fhir/model/registry type-registered?)
          (only-in fhir/model/introspect full-field-specs)
          (only-in fhir/model/schema field-spec? field-spec-name choice-group? choice-group-members)
+         (only-in fhir/kernel/extension-definition extension-json extension-value extensions-of)
+         (only-in "guides/cql/extensions.rkt" ext:cqf-cqlType ext:cqf-isEmptyList ext:cqf-isEmptyTuple
+                  ext:data-absent-reason ext:quantity-precision)
          "value.rkt"
          (only-in "model/modelinfo.rkt" model? model-name find-model find-model-by-url model-class model-element-type
                   class-info-elements class-info-base class-info-retrievable? choice-ctype?)
@@ -59,11 +62,14 @@
   ;; fhir-model : -> model|#f   the FHIR model of the release in force (4.0.1 with none loaded)
   [fhir-model (-> (or/c model? #f))]))
 
-(define cql-type-url "http://hl7.org/fhir/StructureDefinition/cqf-cqlType")
-(define empty-list-url "http://hl7.org/fhir/StructureDefinition/cqf-isEmptyList")
-(define empty-tuple-url "http://hl7.org/fhir/StructureDefinition/cqf-isEmptyTuple")
-(define absent-url "http://hl7.org/fhir/StructureDefinition/data-absent-reason")
-(define precision-url "http://hl7.org/fhir/StructureDefinition/quantity-precision")
+;; The extensions the mapping writes and reads, by their definitions in the guide's catalogue
+;; (guides/cql/extensions.rkt, generated from the guide's package and the packages it is built
+;; on): no url or value key is written here.
+(define cql-type ext:cqf-cqlType)
+(define empty-list ext:cqf-isEmptyList)
+(define empty-tuple ext:cqf-isEmptyTuple)
+(define absent-reason ext:data-absent-reason)
+(define precision ext:quantity-precision)
 (define ucum-url "http://unitsofmeasure.org")
 
 ;; ---- CQL types, as written ----------------------------------------------------------------------
@@ -125,7 +131,7 @@
   ;; the digits after the point the number shows as it is written (at least one: 10 is written 10.0)
   (define shown (let loop ([k 0]) (if (or (integer? (* exact (expt 10 k))) (>= k scale)) (if (zero? scale) 0 (max k 1)) (loop (add1 k)))))
   (values (if (zero? scale) exact (exact->inexact exact))     ; `10` is written 10, `10.0` 10.0
-          (if (> scale shown) (list (hasheq 'url precision-url 'valueInteger scale)) '())))
+          (if (> scale shown) (list (extension-json precision scale)) '())))
 
 ;; moment-json : moment -> string   as FHIR writes it: a dateTime or time with an hour has its
 ;; minutes and seconds
@@ -280,14 +286,13 @@
               '())])]))
 
 ;; ---- as Parameters ------------------------------------------------------------------------------
-(define (extension url key value) (hasheq 'url url key value))
-(define (only-extension url key value) (hasheq 'extension (list (extension url key value))))
+(define (only-extension def value) (hasheq 'extension (list (extension-json def value))))
 
 ;; typed : parameter CType|#f [always?] -> parameter   with the cqf-cqlType extension, where the
 ;; static type is known and the FHIR form does not say it (always: for a value with no form)
 (define (typed p t [always? #f])
   (if (and t (not (equal? t "Any")) (or always? (not (plain? t))))
-      (hash-set p 'extension (list (extension cql-type-url 'valueString (ctype->cql-type t))))
+      (hash-set p 'extension (list (extension-json cql-type (ctype->cql-type t))))
       p))
 
 (define (element-type t) (match t [(vector (or 'list 'interval) el) el] [_ #f]))
@@ -296,9 +301,9 @@
 (define (value->parameters name v [t #f])
   (cond
     [(or (cql-null? v) (cql-null-list? v))
-     (list (typed (hasheq 'name name '_valueBoolean (only-extension absent-url 'valueCode "unknown")) t #t))]
+     (list (typed (hasheq 'name name '_valueBoolean (only-extension absent-reason "unknown")) t #t))]
     [(null? v)
-     (list (typed (hasheq 'name name '_valueBoolean (only-extension empty-list-url 'valueBoolean #t)) t #t))]
+     (list (typed (hasheq 'name name '_valueBoolean (only-extension empty-list #t)) t #t))]
     [(list? v)
      ;; the parameter repeated; an item that is itself a list is a part of `element`s
      (define el (element-type t))
@@ -310,7 +315,7 @@
     [(cql-tuple? v) (list (typed (tuple-parameter name v t) t (zero? (hash-count (cql-tuple-fields v)))))]
     ;; FHIR has no empty string: a string with no value, said to be a String (null is a boolean
     ;; with no value)
-    [(equal? v "") (list (hasheq 'name name '_valueString (only-extension cql-type-url 'valueString "System.String")))]
+    [(equal? v "") (list (hasheq 'name name '_valueString (only-extension cql-type "System.String")))]
     [else
      (match (fhir-of v)
        [(? fhir? f) (list (typed (fhir-parameter name f) t))]
@@ -319,7 +324,7 @@
                  (define el (element-type t))
                  (define (bound label b) (if (and b (not (cql-null? b))) (value->parameters label b el) '()))
                  (list (typed (hasheq 'name name 'part (append (bound "low" (cql-interval-low v)) (bound "high" (cql-interval-high v)))) t #t))]
-                [else (list (typed (hasheq 'name name '_valueBoolean (only-extension absent-url 'valueCode "unsupported")) t #t))])])]))
+                [else (list (typed (hasheq 'name name '_valueBoolean (only-extension absent-reason "unsupported")) t #t))])])]))
 
 ;; fhir-parameter : name Fhir -> parameter
 (define (fhir-parameter name f)
@@ -340,7 +345,7 @@
                                               (sort (filter (lambda (k) (not (assq k fs))) (hash-keys fields)) symbol<?))]
                   [_ (sort (hash-keys fields) symbol<?)]))
   (if (null? names)
-      (hasheq 'name name '_valueBoolean (only-extension empty-tuple-url 'valueBoolean #t))
+      (hasheq 'name name '_valueBoolean (only-extension empty-tuple #t))
       (hasheq 'name name
               'part (append* (for/list ([k (in-list names)])
                                (value->parameters (symbol->string k) (hash-ref fields k) (field-type t k)))))))
@@ -401,20 +406,19 @@
                   [(and (= (length mine) 1) (not (list-typed? (car mine)))) (car vs)]
                   [else (filter (lambda (v) (not (eq? v 'empty-list))) vs)]))))
 
-(define (extension-of p url) (findf (lambda (e) (equal? (hash-ref e 'url #f) url)) (hash-ref p 'extension '())))
-(define (cql-type-of p) (let ([e (extension-of p cql-type-url)]) (and e (hash-ref e 'valueString #f))))
+(define (cql-type-of p) (extension-value p cql-type))
 (define (list-typed? p) (let ([t (cql-type-of p)]) (and t (regexp-match? #rx"^List<" t))))
 
 ;; entry-value : parameter model -> CqlValue | 'empty-list
 (define (entry-value p m)
   (define type (cql-type-of p))
   (define value-key (for/first ([k (in-list (hash-keys p))] #:when (regexp-match? #rx"^value[A-Z]" (symbol->string k))) k))
-  (define (marked? url) (for/or ([k (in-list (hash-keys p))] #:when (regexp-match? #rx"^_value" (symbol->string k)))
-                          (extension-of (hash-ref p k) url)))
+  (define (marked? def) (for/or ([k (in-list (hash-keys p))] #:when (regexp-match? #rx"^_value" (symbol->string k)))
+                          (pair? (extensions-of (hash-ref p k) def))))
   (cond
     [(hash-ref p 'resource #f) => (lambda (r) (resource-node r m))]
-    [(marked? empty-list-url) 'empty-list]
-    [(marked? empty-tuple-url) (cql-tuple (hasheq))]
+    [(marked? empty-list) 'empty-list]
+    [(marked? empty-tuple) (cql-tuple (hasheq))]
     [(hash-ref p 'part #f)
      => (lambda (parts)
           (cond [(and type (regexp-match? #rx"^Interval<" type))
@@ -501,8 +505,8 @@
                            (hasheq 'name "Threshold" 'valueDecimal 9.5)
                            (hasheq 'name "Codes" 'valueCoding (hasheq 'system "http://loinc.org" 'code "4548-4"))
                            (hasheq 'name "Codes" 'valueCoding (hasheq 'system "http://loinc.org" 'code "17856-6"))
-                           (hasheq 'name "Big" 'valueString "10" 'extension (list (extension cql-type-url 'valueString "System.Long")))
-                           (hasheq 'name "None" '_valueBoolean (only-extension empty-list-url 'valueBoolean #t))
+                           (hasheq 'name "Big" 'valueString "10" 'extension (list (extension-json cql-type "System.Long")))
+                           (hasheq 'name "None" '_valueBoolean (only-extension empty-list #t))
                            (hasheq 'name "Pair" 'part (list (hasheq 'name "x" 'valueInteger 1) (hasheq 'name "y" 'valueString "a"))))))
   (define vs (parameters->values ps))
   (check-true (cql-interval? (hash-ref vs "Measurement Period")))
@@ -516,10 +520,10 @@
   (check-equal? (value->parameters "Measurement Period" (hash-ref vs "Measurement Period"))
                 (list (hasheq 'name "Measurement Period" 'valuePeriod (hasheq 'start "2024-01-01T00:00:00Z" 'end "2024-12-31T23:59:59Z"))))
   (check-equal? (value->parameters "Big" (hash-ref vs "Big") "Long")
-                (list (hasheq 'name "Big" 'valueString "10" 'extension (list (extension cql-type-url 'valueString "System.Long")))))
+                (list (hasheq 'name "Big" 'valueString "10" 'extension (list (extension-json cql-type "System.Long")))))
   (check-equal? (value->parameters "None" '() (vector 'list "Integer"))
-                (list (hasheq 'name "None" '_valueBoolean (only-extension empty-list-url 'valueBoolean #t)
-                              'extension (list (extension cql-type-url 'valueString "List<System.Integer>")))))
+                (list (hasheq 'name "None" '_valueBoolean (only-extension empty-list #t)
+                              'extension (list (extension-json cql-type "List<System.Integer>")))))
   (check-equal? (value->parameters "Pair" (hash-ref vs "Pair") (vector 'tuple (list (cons 'y "String") (cons 'x "Integer"))))
                 (list (hasheq 'name "Pair" 'part (list (hasheq 'name "y" 'valueString "a") (hasheq 'name "x" 'valueInteger 1)))))
   ;; as FHIR JSON values
@@ -530,7 +534,7 @@
   (check-equal? (value->fhir-json (fp-quantity (string->decimal "5.0") "mg" #f)) (list (hasheq 'value 5.0 'system ucum-url 'code "mg")))
   ;; the empty string, which FHIR does not have
   (check-equal? (value->fhir-json "") '())
-  (check-equal? (value->parameters "S" "") (list (hasheq 'name "S" '_valueString (only-extension cql-type-url 'valueString "System.String"))))
+  (check-equal? (value->parameters "S" "") (list (hasheq 'name "S" '_valueString (only-extension cql-type "System.String"))))
   (check-equal? (hash-ref (parameters->values (hasheq 'resourceType "Parameters" 'parameter (value->parameters "S" ""))) "S") "")
   ;; a vocabulary reference is System's; FHIR's own CodeSystem is a resource
   (check-equal? (value->parameters "V" (cql-obj "{urn:hl7-org:elm-types:r1}ValueSet" (hasheq 'id "http://example.org/vs")))
@@ -542,6 +546,6 @@
                 (list (hasheq 'name "Q" 'valueQuantity (hasheq 'value 5.0))))
   ;; a list of one null is not a null
   (let ([ps (value->parameters "L" (list cql-null) (vector 'list "Integer"))])
-    (check-equal? ps (list (hasheq 'name "L" '_valueBoolean (only-extension absent-url 'valueCode "unknown")
-                                   'extension (list (extension cql-type-url 'valueString "List<System.Integer>")))))
+    (check-equal? ps (list (hasheq 'name "L" '_valueBoolean (only-extension absent-reason "unknown")
+                                   'extension (list (extension-json cql-type "List<System.Integer>")))))
     (check-equal? (hash-ref (parameters->values (hasheq 'resourceType "Parameters" 'parameter ps)) "L") (list cql-null))))

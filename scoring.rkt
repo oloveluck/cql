@@ -36,6 +36,9 @@
 ;;;   Key to (cons Tally subjects).
 
 (require racket/contract racket/list racket/match racket/string
+         (only-in fhir/kernel/extension-definition extension-value extension-json)
+         (only-in "guides/cqfm/extensions.rkt" ext:cqfm-scoring ext:cqfm-populationBasis ext:cqfm-aggregateMethod
+                  ext:cqfm-criteriaReference ext:cqf-criteriaReference)
          (only-in "value.rkt" cql-null? model-node? model-node-data))
 
 (provide
@@ -67,12 +70,16 @@
 (struct group-total (whole subjects strata) #:transparent)
 
 ;; ---- reading a Measure ---------------------------------------------------------------------------
-(define cqfm "http://hl7.org/fhir/us/cqfmeasures/StructureDefinition/")
-(define (extension-of holder name)
-  (for/first ([e (in-list (hash-ref holder 'extension '()))]
-              #:when (member (hash-ref e 'url #f) (list (string-append cqfm "cqfm-" name)
-                                                        (string-append "http://hl7.org/fhir/StructureDefinition/cqf-" name))))
-    e))
+;; The extensions a Measure states these with are the Quality Measure guide's, read by their
+;; definitions in the catalogue generated from its package (guides/cqfm/extensions.rkt): no url
+;; and no value key is written here. A criteria reference is also read under its newer spelling
+;; (cqf-criteriaReference, which the extensions package defines).
+(define scoring-extension ext:cqfm-scoring)
+(define basis-extension ext:cqfm-populationBasis)
+(define aggregate-extension ext:cqfm-aggregateMethod)
+(define reference-extensions (list ext:cqfm-criteriaReference ext:cqf-criteriaReference))
+;; criteria-reference : population-json -> string | #f
+(define (criteria-reference p) (for/or ([d (in-list reference-extensions)]) (extension-value p d)))
 (define (concept-code cc) (for/first ([c (in-list (hash-ref (or cc (hasheq)) 'coding '()))] #:when (hash-ref c 'code #f)) (hash-ref c 'code)))
 (define (population-code p) (concept-code (hash-ref p 'code #f)))
 
@@ -88,11 +95,11 @@
 
 (define (measure-groups measure)
   (define measure-scoring (concept-code (hash-ref measure 'scoring #f)))
-  (define measure-basis (let ([e (extension-of measure "populationBasis")]) (and e (hash-ref e 'valueCode #f))))
+  (define measure-basis (extension-value measure basis-extension))
   (for/list ([g (in-list (hash-ref measure 'group '()))])
-    (define scoring (or (let ([e (extension-of g "scoring")]) (and e (concept-code (hash-ref e 'valueCodeableConcept #f))))
+    (define scoring (or (concept-code (extension-value g scoring-extension))
                         measure-scoring "proportion"))
-    (define basis (let ([b (or (let ([e (extension-of g "populationBasis")]) (and e (hash-ref e 'valueCode #f))) measure-basis)])
+    (define basis (let ([b (or (extension-value g basis-extension) measure-basis)])
                     (if (or (not b) (equal? b "boolean")) 'boolean b)))
     (define-values (observed plain)
       (partition (lambda (p) (equal? (population-code p) "measure-observation"))
@@ -100,14 +107,14 @@
     (define populations
       (for/list ([p (in-list plain)])
         (pop-def p (hash-ref p 'id #f) (or (population-code p) "") (with-language (hash-ref p 'criteria))
-                 (let ([e (extension-of p "criteriaReference")]) (and e (hash-ref e 'valueString #f))))))
+                 (criteria-reference p))))
     (define observations
       (for/list ([p (in-list observed)])
         (obs-def p (hash-ref p 'id #f) (with-language (hash-ref p 'criteria))
-                 (or (let ([e (extension-of p "criteriaReference")]) (and e (hash-ref e 'valueString #f)))
+                 (or (criteria-reference p)
                      ;; a continuous variable observes the measure population
                      (for/first ([q (in-list populations)] #:when (equal? (pop-def-code q) "measure-population")) (pop-def-id q)))
-                 (string-downcase (or (let ([e (extension-of p "aggregateMethod")]) (and e (hash-ref e 'valueCode #f))) "sum")))))
+                 (string-downcase (or (extension-value p aggregate-extension) "sum")))))
     (define stratifiers
       (for/list ([s (in-list (hash-ref g 'stratifier '()))]
                  #:when (or (stated? (hash-ref s 'criteria #f))
@@ -305,11 +312,11 @@
     (define h (hasheq 'code (hasheq 'coding (list (hasheq 'code code))) 'criteria (hasheq 'language "text/cql-identifier" 'expression code)))
     (define with-id (if id (hash-set h 'id id) h))
     (if reference
-        (hash-set with-id 'extension (list (hasheq 'url (string-append cqfm "cqfm-criteriaReference") 'valueString reference)))
+        (hash-set with-id 'extension (list (extension-json ext:cqfm-criteriaReference reference)))
         with-id))
   (define (group scoring basis pops [stratifiers '()])
-    (hasheq 'extension (list (hasheq 'url (string-append cqfm "cqfm-scoring") 'valueCodeableConcept (hasheq 'coding (list (hasheq 'code scoring))))
-                             (hasheq 'url (string-append cqfm "cqfm-populationBasis") 'valueCode basis))
+    (hasheq 'extension (list (extension-json scoring-extension (hasheq 'coding (list (hasheq 'code scoring))))
+                             (extension-json basis-extension basis))
             'population pops 'stratifier stratifiers))
   (define (the-group . args) (car (measure-groups (hasheq 'group (list (apply group args))))))
   (define (counts g values)
@@ -349,8 +356,8 @@
   (define cv (the-group "continuous-variable" "Encounter"
                         (list (pop "initial-population") (pop "measure-population" "mp") (pop "measure-population-exclusion")
                               (hash-set* (pop "measure-observation" "o" "mp") 'criteria (hasheq 'expression "minutes")
-                                         'extension (list (hasheq 'url (string-append cqfm "cqfm-criteriaReference") 'valueString "mp")
-                                                          (hasheq 'url (string-append cqfm "cqfm-aggregateMethod") 'valueCode "Average"))))))
+                                         'extension (list (extension-json ext:cqf-criteriaReference "mp")
+                                                          (extension-json aggregate-extension "Average"))))))
   (define cvr (group-subject-result cv (lambda (e) (hash-ref (hash "initial-population" '(a b c) "measure-population" '(a b c) "measure-population-exclusion" '(c)
                                                                  "minutes" (lambda (e) (case e [(a) 10] [else 30])))
                                                            (hash-ref e 'expression) #f))))

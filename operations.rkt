@@ -2,7 +2,7 @@
 
 ;;; operations.rkt — Library/$evaluate and $cql: the two operations of "Using CQL with FHIR"
 ;;; (hl7.fhir.uv.cql 2.0.0), as operation values (fhir/operation) on the guide's own
-;;; OperationDefinitions (definitions/*.json: SOURCE.txt there).
+;;; OperationDefinitions (guides/cql/operations.rkt, generated from the guide's package: target.rkt).
 ;;;
 ;;;   (apply-operation "Library/$evaluate" library #:subject "Patient/123" #:parameters ps)
 ;;;   (apply-operation "$cql" #:expression "AgeInYears() >= 18" #:subject "Patient/123")
@@ -25,8 +25,8 @@
 ;;; Not done, and refused by name: `prefetchData`, `dataEndpoint`, `contentEndpoint`,
 ;;; `terminologyEndpoint`.
 
-(require racket/list racket/match racket/string racket/runtime-path
-         (only-in json read-json)
+(require racket/list racket/match racket/string
+         (only-in "guides/cql/operations.rkt" evaluate-definition cql-definition)
          fhir/operation fhir/context fhir/data-source fhir/expression
          (only-in fhirpath/decimal fp-decimal?)
          (only-in fhirpath/value fp-long? fp-quantity?)
@@ -41,10 +41,8 @@
          ;; results->parameters : (listof Result) -> Parameters   (cql/expression `library-results`)
          results->parameters)
 
-(define-runtime-path definitions "definitions")
-(define (definition file) (call-with-input-file (build-path definitions file) read-json))
-(define evaluate-definition (definition "OperationDefinition-cql-library-evaluate.json"))
-(define cql-definition (definition "OperationDefinition-cql-cql.json"))
+;; The two OperationDefinitions are the guide's own, generated from its package
+;; (guides/cql/operations.rkt; target.rkt): `evaluate-definition`, `cql-definition`.
 
 ;; ---- what both take -----------------------------------------------------------------------------
 (define unheld '("prefetchData" "dataEndpoint" "contentEndpoint" "terminologyEndpoint"))
