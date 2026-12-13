@@ -35,7 +35,7 @@
          (only-in fhir/canonical canonical-url)
          (only-in fhir/suggest did-you-mean)
          (only-in fhir/package read-package)
-         (only-in fhir/sd/sd-index sd-context)
+         (only-in fhir/sd/sd-index sd-context current-sd-packages)
          (only-in fhir/result/result ok? ok-value err-error)
          (only-in "parser/parse.rkt" parse-cql parse-cql-expr)
          (only-in "parser/ast.rkt" cql-library? cql-library-defs cql-def? cql-def-name cql-func? cql-func-name)
@@ -167,17 +167,42 @@
 ;;   compiler  : promise of (cql-ast -> ok elm | err)   an expression read in the library (a
 ;;               Library held by its ELM reads none: only its definitions are asked, by name)
 ;;   linkers   : mutable (listof (list parameters offset linker))   the library ready to be linked
-;;               over a subject's records, per evaluation parameters (compared by identity: one
-;;               run over many subjects gives the same hash) and time zone
+;;               over a subject's records, per evaluation parameters (the same hash, or an equal
+;;               one: one $evaluate-measure a patient gives equal ones) and time zone
 (struct held (ast elm resolver included valuesets compiler [linkers #:mutable]))
 
-;; held-of : Context canonical Expression -> Held   made once per preparing Context and Library
+;; held-of : Context canonical Expression -> Held   made once per preparing Context and Library,
+;; and kept for the next Context whose content is the same (`kept-held`): one $evaluate-measure
+;; a patient prepares its Library once, not once a call
 (define (held-of ctx key expression)
   (context-memo!
    ctx (cons 'cql/library key)
    (lambda ()
      (define lib (or (library-resource ctx key)
                      (expression-error 'no-library expression "Library ~a is not in the content" key)))
+     (kept-held lib (content-snapshot ctx) (lambda () (made-held ctx key lib expression))))))
+
+;; A Snapshot is (list Libraries ValueSets fallback packages): what a Held is made from besides its
+;; Library. Two are the same when each list holds the same objects in order (a data source that
+;; reads its content again gives new objects, and is prepared again) and the rest are the same.
+(define (content-snapshot ctx)
+  (list (context-definitions ctx "Library") (context-definitions ctx "ValueSet") (current-fallback-valuesets) (current-sd-packages)))
+(define (same-snapshot? a b)
+  (for/and ([x (in-list a)] [y (in-list b)])
+    (if (and (list? x) (list? y))
+        (and (= (length x) (length y)) (andmap eq? x y))
+        (eq? x y))))
+;; kept-helds : Library -> (cons Snapshot Held), weakly by the Library resource
+(define kept-helds (make-weak-hasheq))
+(define (kept-held lib snapshot make)
+  (define kept (hash-ref kept-helds lib #f))
+  (if (and kept (same-snapshot? (car kept) snapshot))
+      (cdr kept)
+      (let ([h (make)]) (hash-set! kept-helds lib (cons snapshot h)) h)))
+
+;; made-held : Context canonical Library Expression -> Held
+(define (made-held ctx key lib expression)
+  (let ()
      (define ast (and (library-source lib) (parsed lib expression)))
      (define read (and (not ast) (read-elm lib expression)))        ; refused here, where it is prepared
      (define libraries (delay (context-definitions ctx "Library")))
@@ -209,7 +234,7 @@
                       (expression-error 'not-compiled expression
                                         "Library ~a is held by its ELM alone: its definitions are asked by name, no expression is read in it"
                                         key)))
-           '()))))
+           '())))
 
 (define (library-problems ctx key)
   (define h (held-of ctx key no-expression))
@@ -254,7 +279,7 @@
 ;; linker-of : Held parameters -> (Data -> rlib)
 (define (linker-of h parameters)
   (define offset (current-evaluation-offset))
-  (define hit (findf (lambda (l) (and (eq? (car l) parameters) (eqv? (cadr l) offset))) (held-linkers h)))
+  (define hit (findf (lambda (l) (and (or (eq? (car l) parameters) (equal? (car l) parameters)) (eqv? (cadr l) offset))) (held-linkers h)))
   (cond
     [hit (caddr hit)]
     [else

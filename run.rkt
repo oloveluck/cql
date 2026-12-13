@@ -474,19 +474,21 @@
 (define (valuesets->terminology vss0)
   ;; a list of value sets may arrive as one JSON array (cqm-models' value_sets.json)
   (define vss (map cqm-value-set->fhir (filter hash? (append-map (lambda (v) (if (list? v) v (list v))) vss0))))
-  (define idx
-    (for/hash ([v (in-list vss)] #:when (hash-ref v 'url #f))
-      (define from-expansion
-        (for/list ([c (in-list (hash-ref (hash-ref v 'expansion (hash)) 'contains '()))])
-          (cons (hash-ref c 'system #f) (hash-ref c 'code #f))))
-      (define from-compose
-        (for*/list ([inc (in-list (hash-ref (hash-ref v 'compose (hash)) 'include '()))]
-                    [c (in-list (hash-ref inc 'concept '()))])
-          (cons (hash-ref inc 'system #f) (hash-ref c 'code #f))))
-      (values (hash-ref v 'url) (for/hash ([p (in-list (if (pair? from-expansion) from-expansion from-compose))]) (values p #t)))))
+  ;; the value sets by url (the last of a url, as before); a value set's members are read the first
+  ;; time it is asked for: a measure asks a few of the hundreds a content carries
+  (define by-url-vs (for/hash ([v (in-list vss)] #:when (hash-ref v 'url #f)) (values (hash-ref v 'url) v)))
+  (define (members v)
+    (define from-expansion
+      (for/list ([c (in-list (hash-ref (hash-ref v 'expansion (hash)) 'contains '()))])
+        (cons (hash-ref c 'system #f) (hash-ref c 'code #f))))
+    (define from-compose
+      (for*/list ([inc (in-list (hash-ref (hash-ref v 'compose (hash)) 'include '()))]
+                  [c (in-list (hash-ref inc 'concept '()))])
+        (cons (hash-ref inc 'system #f) (hash-ref c 'code #f))))
+    (for/hash ([p (in-list (if (pair? from-expansion) from-expansion from-compose))]) (values p #t)))
   ;; by url (a |version is ignored), memoised: membership asks for every value set of every patient
   (define by-url (make-hash))
-  (lambda (url) (hash-ref! by-url url (lambda () (hash-ref idx (car (string-split url "|")) #f)))))
+  (lambda (url) (hash-ref! by-url url (lambda () (let ([v (hash-ref by-url-vs (car (string-split url "|")) #f)]) (and v (members v)))))))
 
 ;; cqm-value-set->fhir : jsexpr -> jsexpr   a value set in cqm-models' shape ({oid, version, concepts:
 ;; [{code, code_system_oid, display_name}]}, as Bonnie and cqm-execution carry them) in the url +
