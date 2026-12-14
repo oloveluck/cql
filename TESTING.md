@@ -118,6 +118,9 @@ before any run. Method, scripts and every number: fhir-examples'
 | cqf-fhir-cr 4.17.0 (Java; the engine HAPI FHIR's clinical reasoning runs on) | 2,528 | 8.6 ms | 46.6 s | 2.9 s |
 | cql-execution 3.3.2 + cql-exec-fhir 2.2.0 (JavaScript; MADiE's engine is built on it) | 3,375 | 70.6 ms | 268 s | 130 ms |
 
+The times are the 2026-12-13 run's; this package's count is by its default rule since 2026-12-14
+(the rule costs nothing measurable: 0.65 against 0.63 ms a case, back to back; RESULTS.md, "After").
+
 At scale: each case copied 200 times, the whole population evaluated at once, in seconds. Every
 copy answered what its case answered.
 
