@@ -1855,3 +1855,11 @@ operators, `if`/`case`. Layers:
     HFBetaBlocker `NUMERFail MedOrderCancelledDuringEnc`, a heart rate at 14:40:00 `during` an
     encounter from 14:40:00.000 (at its start here, a denominator exception; unknown there).
     The specification's text decides it as this engine now does: the case is classed `subsecond`.
+
+- **A define of the Unfiltered context reads the records it is given** (2026-12-14, named, not
+  changed). The engine links a library over ONE set of records (`library-linker` over the seam's
+  `subject-data`), so through `cql/expression` with a subject, a define after `context Unfiltered`
+  sees that patient's records, not every record. fhir-server's fills (`store/fills.rkt`) ask such a
+  define with no subject instead. What a fix takes: the runtime carrying the unscoped data beside
+  the patient's, and a retrieve reading by its enclosing definition's context, in all three
+  evaluators.
