@@ -7,7 +7,7 @@ that only rises. `raco test .` runs them all; the commands below run one with it
 
 | Suite | What it checks | Result |
 |---|---|---|
-| HL7 CQL suite (cqframework/cql-tests) | each expression compiled to ELM, run, and compared with the expected value | 1820/1823 |
+| HL7 CQL suite (cqframework/cql-tests) | each expression compiled to ELM, run, and compared with the expected value | 1817/1823 (1820 with `CQL_SUBSECOND=distinct`) |
 | Published libraries (FHIRHelpers, CQF Measures, the CQL IG) | each of 32 libraries parses and compiles; each definition's ELM compared with the reference translator's | 32/32 compile; 786/803 definitions ELM-identical |
 | QI-Core libraries (cqframework/ecqm-content-qicore-2024, `tests/qicore-elm-corpus-test.rkt`) | the 98 libraries of the 2024 eCQMs, written against QI-Core 4.1.1: each parses and compiles to ELM over FHIR; each definition's ELM compared with the reference translator's (3.25.0) | 98/98 compile; 1938/2144 definitions ELM-identical |
 | QI-Core eCQMs (`tests/qicore-measure-test.rkt`) | Breast and Cervical Cancer Screening, Controlling High Blood Pressure, Diabetes Glycemic Status > 9%, over their 190 MADiE test cases: populations against each case's MeasureReport | 188/190 |
@@ -42,12 +42,21 @@ of these cases); stored observations that predate cqm-execution's current result
 gives; a stored stratum the patient's data contradict; and one library definition the reference
 translator could not translate either.
 
-**HL7 suite, 3:**
+**HL7 suite, 6:**
 - `Floor(2147483648)` and `Floor(-2147483649)` expect out-of-range Integer literals to evaluate,
   while `ValueLiteralsAndSelectors` requires the same literals to be errors. The corpus contradicts
   itself; this engine follows the literal rule.
 - `days between DateTime(2014, 1, 15) and DateTime(2014, 2)` expects the uncertainty interval
   `[17, 44]`, against the `[16, 44]` the same corpus's arithmetic gives.
+- `DateTimeIncludedInNull`, `TimeProperContainsNull` and `TimeProperInNull` compare a time written
+  to the second with one written to the millisecond, with no precision named, and expect null.
+  CQL's specification says otherwise: seconds and milliseconds are one precision compared as a
+  decimal, a missing millisecond being `.0`, in every comparison, interval relation and duration
+  (CQL 2.0.0; clarified in STU4B#53/54, STU4#1912, FHIR-48482, FHIR-48867, FHIR-56137), except
+  "when explicitly comparing or calculating at the millisecond precision" (the Authors' Guide).
+  FHIRPath defines seconds the same way. This engine follows the specification, exception
+  included: the suite's three tests that NAME millisecond precision (`…PrecisionNull`) pass.
+  `CQL_SUBSECOND=distinct` gives the suite's reading (1820/1823).
 
 **eCQMs, 5**, each a problem in the corpus's expectations rather than the engine (`tests/measure-test.rkt`
 names them):
@@ -105,7 +114,7 @@ before any run. Method, scripts and every number: fhir-examples'
 
 | engine | cases with MADiE's populations | warm per case, median | all 3,509 cases | a measure's first case |
 |---|---|---|---|---|
-| **this package** (Racket CS) | **3,378** | **0.8 ms** | **3.8 s** | **17 ms** |
+| **this package** (Racket CS) | **3,452** | **0.8 ms** | **3.8 s** | **17 ms** |
 | cqf-fhir-cr 4.17.0 (Java; the engine HAPI FHIR's clinical reasoning runs on) | 2,528 | 8.6 ms | 46.6 s | 2.9 s |
 | cql-execution 3.3.2 + cql-exec-fhir 2.2.0 (JavaScript; MADiE's engine is built on it) | 3,375 | 70.6 ms | 268 s | 130 ms |
 
@@ -121,11 +130,17 @@ copy answered what its case answered.
 
 **Why a case is not right:**
 
-- This package: 75 cases turn on how a time written to the second compares with one written to
-  the millisecond. HL7's suite says null, and this package follows it by default;
-  MADiE decides (`CQL_SUBSECOND=combined` decides as MADiE does). 43 cases need value sets
-  the content does not carry.
-- cql-execution: right on the 75, which MADiE decides as it does. It cannot evaluate 82 others.
+- This package: 43 cases need value sets the content does not carry, 7 are answered as
+  cqf-fhir-cr answers them, 6 are named in fhir-examples' `ecosystem/ecqm-cases-test.rkt`, and 1
+  turns on how a time to the second compares with one to the millisecond (below).
+- cql-execution: it cannot evaluate 82 cases (a value set it cannot find, a Quantity with no value).
+- The seconds-and-milliseconds rule moves 76 cases. This package reads seconds as CQL's text does:
+  one decimal precision, for comparisons and durations alike. cql-execution, on which MADiE is
+  built, reads them that way in a duration (`difference in days between`: 75 cases of CMS1028 and
+  CMS334) and as separate precisions in a comparison (one HF beta-blocker case: a heart rate at
+  14:40:00 during an encounter from 14:40:00.000 is at its start here and unknown there).
+  cqf-fhir-cr reads them as separate precisions in both. Read by the suite's rule
+  (`CQL_SUBSECOND=distinct`), this package gives MADiE's populations for 3,378 cases.
 - cqf-fhir-cr: returns an error report for 515 cases. It refuses the `Sum` aggregate method
   (178 cases) and stratifiers written with components (60).
 

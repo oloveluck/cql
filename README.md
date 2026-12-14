@@ -32,7 +32,7 @@ line, how to write a library, measures, data models, and the reference.
 
 - For agents: [guide.md](guide.md), a cheat sheet and recipes, each one tested; and the
   [cql skill](.claude/skills/cql/SKILL.md).
-- How well it works (1820 of the 1823 tests in HL7's CQL suite, and published measures over their
+- How well it works (1817 of the 1823 tests in HL7's CQL suite, and published measures over their
   own test patients), and how fast beside the other open-source CQL engines (a measure's case in
   0.8 ms, where the Java engine takes 8.6 and the JavaScript one 71): [TESTING.md](TESTING.md).
 - How it is built: [CLAUDE.md](CLAUDE.md).

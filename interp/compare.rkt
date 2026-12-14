@@ -68,18 +68,21 @@
       q))
 
 ;; A second-precision moment against a millisecond-precision one, agreeing through the seconds.
-;; The authorities differ, so it is a parameter:
-;;   'distinct   UNCERTAIN ('empty): milliseconds are a precision of their own, and the one that
-;;               lacks them could fall either side. HL7's test suite asks for this (six interval
-;;               tests, `DateTimeIncludedInNull` …) and the reference engine answers it. The default.
-;;   'combined   compared as decimals, a missing fraction .000, except at a precision the operator
-;;               NAMES as millisecond (`current-millisecond-named?`): the specification's own sentence
+;; The authorities differ, so it is a parameter (`CQL_SUBSECOND=distinct|combined` for a process):
+;;   'combined   THE DEFAULT, the specification's rule: compared as decimals, a missing fraction .0
 ;;               ("seconds and milliseconds are combined as a single precision using a decimal,
-;;               with decimal comparison semantics", at Equal and at each ordering operator), and
-;;               what the published eCQM test cases expect (MADiE's engine).
+;;               with decimal comparison semantics", at Equal, each ordering operator and the
+;;               interval relations; CQL 2.0.0, clarified in STU4B#53/54, STU4#1912, FHIR-48482,
+;;               FHIR-48867, FHIR-56137), except at a precision the operator NAMES as millisecond
+;;               (`current-millisecond-named?`). FHIRPath reads seconds the same way, and so do
+;;               the published eCQM test cases (MADiE's engine) and cql-execution.
+;;   'distinct   UNCERTAIN ('empty): milliseconds are a precision of their own, and the one that
+;;               lacks them could fall either side. Three of HL7's suite's tests expect it where
+;;               the operator names no precision (`DateTimeIncludedInNull`, `TimeProperContainsNull`,
+;;               `TimeProperInNull`: TESTING.md), and cqf-fhir-cr answers it.
 ;; (`=` reads the two as decimals either way: FHIRPath's equality, which the suite does not contradict.)
 (define current-subsecond-precision
-  (make-parameter (if (equal? (getenv "CQL_SUBSECOND") "combined") 'combined 'distinct)))
+  (make-parameter (if (equal? (getenv "CQL_SUBSECOND") "distinct") 'distinct 'combined)))
 ;; current-millisecond-named? : whether the comparison in hand is at a precision its operator NAMES
 ;; as millisecond (`same millisecond as`, `included in millisecond of`): then, whatever the rule
 ;; above, the two are separate precisions — the specification's own exception ("when explicitly

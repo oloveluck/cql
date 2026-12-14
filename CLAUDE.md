@@ -1701,7 +1701,8 @@ operators, `if`/`case`. Layers:
       and how to choose (`arithmetic-of-choices`).
     - `expression.rkt`: a criteria that names a FUNCTION answers a procedure of values (the
       measure observation).
-  - **One rule left as it was, behind a parameter: the owner's to decide.**
+  - **One rule left as it was, behind a parameter: the owner's to decide** (decided 2026-12-14:
+    the specification's rule is the default, the last entry of this file).
     `current-subsecond-precision` (interp/compare.rkt; `CQL_SUBSECOND=combined` for a process).
     A time written to the second compared with one written to the millisecond: CQL's text says
     seconds and milliseconds are one precision (the comparison is decided); HL7's test suite and
@@ -1793,7 +1794,8 @@ operators, `if`/`case`. Layers:
   RESULTS.md) runs the 71 eCQMs over their 3,509 MADiE cases in this package, cqf-fhir-cr 4.17.0
   (Java) and cql-execution 3.3.2 (JavaScript, given the published ELM), and the four fhir4ds
   measures at 200 copies.
-  - Right: 3,378, 2,528 and 3,375 cases.
+  - Right: 3,378, 2,528 and 3,375 cases (3,452 for cql since the specification's seconds rule is
+    its default, the next entry).
   - Warm median per case: 0.8, 8.6 and 70.6 ms.
   - At scale (Breast, 11,600 patients): 1.96 s on one thread, fhir4ds 4.5 s on four cores,
     cql-execution 766 s.
@@ -1841,4 +1843,15 @@ operators, `if`/`case`. Layers:
     One Observation writes one instant both ways.
   - Under `combined` the only unit test that fails is the one pinning `distinct`, which now
     parameterizes its rule.
-  - The default is still the owner's decision.
+  - **It is the default now** (2026-12-14; the owner: "Do this"). `current-subsecond-precision`
+    is `'combined` unless `CQL_SUBSECOND=distinct`. The suite's floor is 1817 (the three named in
+    TESTING.md), the eCQM floor in fhir-examples 3,452 and 60 measures whole. Every other floor
+    where it was; `raco test -p cql` 1,909.
+  - Reading the cases that moved found that cql-execution (MADiE's engine) is mixed: it reads
+    seconds as a decimal in a DURATION (`durationBetween`, its comment citing the specification:
+    the 75 cases are CMS1028's and CMS334's `difference in days between` in PCMaternal) and as
+    separate precisions in a COMPARISON (`sameOrAfter` and the rest answer null when one side has
+    a field the other lacks). One case goes the other way under the specification's rule:
+    HFBetaBlocker `NUMERFail MedOrderCancelledDuringEnc`, a heart rate at 14:40:00 `during` an
+    encounter from 14:40:00.000 (at its start here, a denominator exception; unknown there).
+    The specification's text decides it as this engine now does: the case is classed `subsecond`.

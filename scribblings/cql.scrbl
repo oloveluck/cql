@@ -429,11 +429,14 @@ patient: a Group, a practitioner or another kind of subject is not evaluated, an
 @tt{$evaluate-measure} refuses @tt{practitioner}. @tt{$collect-data} gathers by resource type, not
 by the codes the Measure filters on. @tt{$care-gaps} is FHIR R4's operation, not the one the Da
 Vinci DEQM guide defines.}
-@item{@bold{A time to the second beside a time to the millisecond.} Comparing
-@tt{@"@"2024-01-01T10:00:00} with @tt{@"@"2024-01-01T10:00:00.000} answers null, as HL7's test
-suite expects and the reference engine answers. The specification's text says seconds and
-milliseconds are one precision, and some engines decide the comparison. Setting the environment
-variable @tt{CQL_SUBSECOND=combined} makes this engine decide it too.}
+@item{@bold{A time to the second beside a time to the millisecond.} This engine compares
+@tt{@"@"2024-01-01T10:00:00} with @tt{@"@"2024-01-01T10:00:00.000} as the specification says:
+seconds and milliseconds are one precision compared as a decimal, so the two are equal. Only an
+operator that names millisecond precision (@tt{same millisecond as}) keeps them apart, and then
+the answer is null. HL7's test suite expects null in three tests that name no precision, and
+cqf-fhir-cr answers null; cql-execution reads the two as one in a duration and as two in a
+comparison. Setting the environment variable @tt{CQL_SUBSECOND=distinct} gives the suite's
+reading.}
 @item{@bold{A definition that does not translate} does not stop the rest of its library when the
 library runs over data: that definition reports its error and the others are answered.}
 @item{@bold{QDM versions.} A measure written for one version of QDM reads data of another as it is: a
@@ -481,21 +484,22 @@ interoperability. @bold{QDM}: the Quality Data Model, an older, non-FHIR model f
 Against published work, not only its own examples:
 
 @itemlist[
-@item{HL7's CQL test suite: 1820 of 1823 expressions give the expected value. The three that do not
-are places where the suite disagrees with itself.}
+@item{HL7's CQL test suite: 1817 of 1823 expressions give the expected value. Three that do not
+are places where the suite disagrees with itself, and three expect null where the specification's
+seconds-and-milliseconds rule in Limits decides (1820 with @tt{CQL_SUBSECOND=distinct}).}
 @item{Published libraries, compared definition by definition with the ELM the reference translator
 produces: 788 of 803 identical for 32 FHIR libraries, 1965 of 2144 for the 98 QI-Core libraries of
 the 2024 quality measures.}
 @item{Published measures over their own test patients: 71 of 76 for four FHIR measures, 188 of 190
 for four QI-Core measures; for QDM, all 31 of cqm-execution's own checks.}
 @item{All 71 quality measures of the 2024 QI-Core set, over the 3,509 test cases published with
-them: 3,378 give the published populations and observations. Of the others, 75 turn on the
+them: 3,452 give the published populations and observations. Of the others, one turns on the
 seconds-and-milliseconds rule in Limits and 43 need a value set the published content does not
 include. This runs in the examples repository, which fetches the measures.}
 @item{Speed, beside the other open-source CQL engines on the same 3,509 cases and one machine: a
 case takes 0.8 ms here (median, the measure already compiled), 8.6 ms in cqf-fhir-cr (Java, the
 engine HAPI FHIR uses) and 70.6 ms in cql-execution (JavaScript). They give MADiE's populations
-for 3,378, 2,528 and 3,375 cases. A population of 11,600 patients takes 1.96 s on one thread here,
+for 3,452, 2,528 and 3,375 cases. A population of 11,600 patients takes 1.96 s on one thread here,
 4.5 s in fhir4ds (CQL as SQL in DuckDB, on four cores) and 766 s in cql-execution. The other
 engines interpret ELM; this one compiles a library once into closures that run as machine code
 and prepares a measure once, not for every patient. @tt{TESTING.md} has the tables and what each

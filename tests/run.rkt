@@ -29,10 +29,12 @@
       (printf "  FAIL [~a] ~a: ~s -> expected ~a got ~a\n"
               (car f) (cadr f) (caddr f) (cadddr f) (list-ref f 4))))
   (printf "CQL conformance: ~a/~a  (skipped ~a library-style tests)\n" tp ta ts)
-  ;; the ratchet. The 3 misses are the corpus's own (TESTING.md names them): 2x it contradicts its
+  ;; the ratchet. The 6 misses are the corpus's own (TESTING.md names them): 2x it contradicts its
   ;; literal-range rule (Floor(2147483648) expects a literal ValueLiteralsAndSelectors requires to be
-  ;; an error), 1x a standalone uncertainty bound ([17, 44]) against its own arithmetic ([16, 44]).
-  (define floor 1820)
+  ;; an error), 1x a standalone uncertainty bound ([17, 44]) against its own arithmetic ([16, 44]),
+  ;; 3x a second against a millisecond expected null where the operator names no precision, against
+  ;; the specification's rule (CQL_SUBSECOND=distinct passes them: 1820).
+  (define floor 1817)
   (unless (>= tp floor)
     (eprintf "CQL conformance regressed: ~a < floor ~a\n" tp floor)
     (exit 1)))

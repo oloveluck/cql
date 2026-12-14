@@ -97,5 +97,5 @@ applies a library function to values; `(cql-value "…")` is any CQL expression'
 
 ## Working on the engine itself
 `CLAUDE.md` is the architecture. `raco test .` runs everything; `raco cql --tck` is HL7's suite
-(1820/1823). The corpora and their floors are in `TESTING.md`; a change must not lower any, and
+(1817/1823). The corpora and their floors are in `TESTING.md`; a change must not lower any, and
 `tests/guide-test.rkt` keeps guide.md's examples true.

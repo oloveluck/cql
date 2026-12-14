@@ -2,7 +2,7 @@
 
 CQL states facts about a patient: "had an HbA1c test this year", "is in the denominator". A library
 is a list of named definitions. It compiles to ELM, the standard machine form, and the ELM runs over
-one patient's data at a time. This engine passes 1820 of the 1823 tests in HL7's CQL suite.
+one patient's data at a time. This engine passes 1817 of the 1823 tests in HL7's CQL suite.
 
 This guide is for writing CQL here: the language in brief, the ways to run it, the data models it
 reads, and what to do when something goes wrong. The specification is the reference for the language
