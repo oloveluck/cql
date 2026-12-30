@@ -17,7 +17,7 @@
 ;;; Errors raise a cql-error caught at the API boundary and returned as (err …).
 
 (require (only-in fhir/suggest did-you-mean closest-names)
-         (only-in fhirpath/ucum ucum-valid? ucum-suggestion)
+         (only-in ucum ucum-valid? ucum-suggestion)
          racket/match racket/list racket/string
          "parser/ast.rkt"
          "elm/ast.rkt"

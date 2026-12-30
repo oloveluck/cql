@@ -33,7 +33,7 @@
          (only-in fhirpath/value fp-long? fp-long fp-long-v fp-quantity? fp-quantity fp-quantity-value fp-quantity-unit)
          (only-in fhirpath/temporal-ops moment? moment-kind moment-prec parse-fp-date parse-fp-datetime parse-fp-time)
          (only-in fhirpath/render item->fhir-json)
-         (only-in fhirpath/ucum ucum-valid?)
+         (only-in ucum ucum-valid?)
          (only-in fhir/release release-in-force release-name)
          (only-in fhir/model/registry type-registered?)
          (only-in fhir/model/introspect full-field-specs)

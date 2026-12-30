@@ -473,7 +473,7 @@ operators, `if`/`case`. Layers:
 
 
 - **New users, round 30** (2026-11-11): a Quantity literal's unit is UCUM or a calendar word, else a
-  translation error at its define with what to write (`ucum-unit` in compile.rkt, through fhirpath/ucum's
+  translation error at its define with what to write (`ucum-unit` in compile.rkt, through ucum's
   `ucum-valid?`/`ucum-suggestion`): `'mL/min/1.73m2'` translated clean and every comparison with it was
   null. The latest-value recipe's `Above 9` says `unknown` for a null comparison (it said `no`).
   TCK 1820/1823 unchanged. guide-test checks both.
@@ -493,7 +493,7 @@ operators, `if`/`case`. Layers:
   `$data-requirements` read them from the resource.
 
 - **New users, round 32** (2026-11-12): a non-UCUM unit's translation error is at the quoted unit
-  (`at-the-name` reads `'<u>' is not a UCUM unit`); `mEq/L` suggests `meq/L` (fhirpath/ucum's spellings).
+  (`at-the-name` reads `'<u>' is not a UCUM unit`); `mEq/L` suggests `meq/L` (ucum's spellings).
   `tests/name-position-test.rkt`.
 
 - **A subject the data does not hold** (2026-11-13): `evaluate-measure #:subject "Patient/nobody"` is
