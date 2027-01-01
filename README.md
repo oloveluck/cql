@@ -1,5 +1,10 @@
 # cql — Clinical Quality Language
 
+[![CI](https://img.shields.io/github/actions/workflow/status/oloveluck/cql/docs.yml?branch=main&label=CI)](https://github.com/oloveluck/cql/actions/workflows/docs.yml)
+[![Install cql](https://img.shields.io/badge/install-cql-aa00ff)](#install)
+[![Documentation](https://img.shields.io/badge/read-documentation-blue)](https://oloveluck.github.io/cql/)
+[![MIT License](https://img.shields.io/badge/license-MIT-green)](https://github.com/oloveluck/cql/blob/main/LICENSE)
+
 > One of the [FHIR languages](https://github.com/oloveluck/fhir), a set of small languages for health
 > data, built for people and AI agents: write clinical logic once, and run it over patient records.
 
