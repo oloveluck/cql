@@ -1,7 +1,7 @@
 # cql — Clinical Quality Language
 
 [![CI](https://img.shields.io/github/actions/workflow/status/oloveluck/cql/docs.yml?branch=main&label=CI)](https://github.com/oloveluck/cql/actions/workflows/docs.yml)
-[![Install cql](https://img.shields.io/badge/install-cql-aa00ff)](#install)
+[![raco pkg install cql](https://img.shields.io/badge/raco_pkg_install-cql-aa00ff)](https://pkgs.racket-lang.org/package/cql)
 [![Documentation](https://img.shields.io/badge/read-documentation-blue)](https://oloveluck.github.io/cql/)
 [![MIT License](https://img.shields.io/badge/license-MIT-green)](https://github.com/oloveluck/cql/blob/main/LICENSE)
 
@@ -30,7 +30,8 @@ curl -fsSL https://raw.githubusercontent.com/oloveluck/fhir/main/install.sh | sh
 ```
 
 This installs `cql` and the [rest of the FHIR tools](https://github.com/oloveluck/fhir) as native
-binaries, for Linux (x86-64) and macOS. With Racket, `raco cql` is the same command.
+binaries, for Linux (x86-64) and macOS. For Racket,
+`raco pkg install --auto cql` installs it as a package, and the command is `raco cql`.
 
 ## Documentation
 
