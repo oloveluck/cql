@@ -42,7 +42,8 @@ data, and a misspelt name is reported with the one you probably meant.}
 @section[#:tag "first"]{A first example}
 
 @bold{1. Install} the tools as the @hyperlink["https://oloveluck.github.io/fhir/"]{family's front
-page} describes. The command is then @tt{raco cql} (or @tt{cql}, if you built the standalone tools).
+page} describes. The command is then @tt{cql}. (With the
+packages installed from source, @tt{raco cql} is the same command.)
 
 @bold{2. Have a patient.} A patient's record is a folder of FHIR resources as JSON files. Here it is
 three files in @tt{patient/}: the patient, and two HbA1c results (a blood test used to follow
@@ -97,7 +98,7 @@ code. The last line takes the number out of each and keeps the largest.}]
 @bold{4. Run it} over the patient:
 
 @verbatim{
-$ raco cql adults.cql --data patient/ --now 2026-01-01 \
+$ cql adults.cql --data patient/ --now 2026-01-01 \
     --define "Adult Female" --define "Tested" --define "Highest HbA1c"
 Adult Female: true
 Tested: true
@@ -111,7 +112,7 @@ leave it out and the age is as of today.
 @bold{5. Make a mistake.} Write @tt{AgeInYear()} and the library is refused, at the place:
 
 @verbatim{
-$ raco cql adults.cql
+$ cql adults.cql
 adults.cql:11:15: cql compile error: in define "Age": unknown function 'AgeInYear'
   (did you mean `AgeInYears` or `AgeInYearsAt`?)
  11 | define "Age": AgeInYear()
@@ -165,14 +166,14 @@ time window, "never tested"), each one run by the tests.
 @subsection{Command line}
 
 @tabular[#:style 'boxed #:sep @hspace[2]
-(list (list @tt{raco cql lib.cql} "the ELM JSON")
-      (list @tt{raco cql lib.cql --data patient/} "run it; every definition as name: value")
-      (list @tt{raco cql lib.cql --data bundle.json --define Tested} "just the named definitions; repeat it")
-      (list @tt{raco cql lib.cql --data p/ --now 2026-01-01} @elem{what @tt{Today()} and @tt{Now()} answer, so a result can be repeated})
-      (list @tt{raco cql lib.cql --data p/ --valuesets vs/} "ValueSet resources (with expansions) for the library's value sets")
-      (list @tt{raco cql measure.cql --data p/ --libraries libs/} @elem{includes found as @tt{libs/<Name>.cql}; else beside the file; else the bundled FHIRHelpers 4.0.1 and 4.4.000})
-      (list @tt{raco cql lib.cql --data p/ --parameter "Measurement Period=Interval[…]"} "a parameter as a CQL expression; repeat it")
-      (list @tt{raco cql lib.cql --data patient.json} "a QDM patient document (cqm-models) is one patient's record too")
+(list (list @tt{cql lib.cql} "the ELM JSON")
+      (list @tt{cql lib.cql --data patient/} "run it; every definition as name: value")
+      (list @tt{cql lib.cql --data bundle.json --define Tested} "just the named definitions; repeat it")
+      (list @tt{cql lib.cql --data p/ --now 2026-01-01} @elem{what @tt{Today()} and @tt{Now()} answer, so a result can be repeated})
+      (list @tt{cql lib.cql --data p/ --valuesets vs/} "ValueSet resources (with expansions) for the library's value sets")
+      (list @tt{cql measure.cql --data p/ --libraries libs/} @elem{includes found as @tt{libs/<Name>.cql}; else beside the file; else the bundled FHIRHelpers 4.0.1 and 4.4.000})
+      (list @tt{cql lib.cql --data p/ --parameter "Measurement Period=Interval[…]"} "a parameter as a CQL expression; repeat it")
+      (list @tt{cql lib.cql --data patient.json} "a QDM patient document (cqm-models) is one patient's record too")
       (list @tt{raco cql --tck [-v]} "the cqframework/cql-tests suite, floor-ratcheted"))]
 
 @litchar{--data} is one patient's record: a folder of JSON files, one file, or a Bundle. Every
@@ -259,7 +260,7 @@ what a function of the library observes of each member of the measure population
 stratifier's strata get their own counts and scores.
 
 Over a server's store, fhir-server serves the same operation
-(@tt{raco fhir-server evaluate-measure}).
+(@tt{fhir-server evaluate-measure}).
 
 Three more operations of a Measure are answered, each defined by FHIR R4:
 
