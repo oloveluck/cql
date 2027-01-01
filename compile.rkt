@@ -1855,8 +1855,8 @@
     [('Tail (list source)) (elm-nary "Slice" (list source (int 1) (elm-null #f)) #f)]
     [('Tail _) (fail (format "Tail takes a list, got ~a arguments" (length nodes)))]
     ;; a query inside it swallowed `, n` as a second sort item: `Take(X sort by Y desc, 2)`
-    [(_ _) (fail (format "~a takes a list and a count, got ~a argument(s) (a query inside it reads `sort by …, 2` as two sort items: put the query in parentheses)"
-                         name (length nodes)))]))
+    [(_ _) (fail (format "~a takes a list and a count, got ~a argument~a (a query inside it reads `sort by …, 2` as two sort items: put the query in parentheses)"
+                         name (length nodes) (if (= 1 (length nodes)) "" "s")))]))
 
 ;; with-default-operands : sym (listof elm) -> (listof elm)   ELM's Collapse and Expand are binary (the
 ;; source and `per`): written without a `per`, the second operand is Null, as the reference writes it
