@@ -17,7 +17,8 @@
 ;;; {"diagnostics":[…]} or a FHIR OperationOutcome (fhir/diagnostic).
 ;;; Exit codes: 0 ok · 1 CQL error / regression · 2 usage.
 
-(require (only-in racket/file file->string)
+(require (only-in fhir/subcommands run-from-source)
+         (only-in racket/file file->string)
          (only-in racket/match match)
          (only-in cql/parser/parse parse-cql)
          (only-in cql/compile compile-library/diagnostics current-library-resolver)
@@ -47,13 +48,30 @@
          (values name (with-handlers ([exn:fail? (lambda (e) (eprintf "cql: --parameter ~a: ~a\n" name (exn-message e)) (exit 2))])
                         (cql-value text)))]
         [_ (eprintf "cql: --parameter takes name=<CQL expression>\n") (exit 2)])))
+  (define src (read-source file))
+  ;; what does not translate is said as it is without --data, at its line; the rest is still answered
+  (define-values (_elm errors _warnings)
+    (parameterize ([current-library-resolver res]) (compile-library/diagnostics lib)))
+  (unless (null? errors) (emit-errors errors '() file src))
+  (define failed? (pair? errors))
   (define rl (with-handlers ([exn:fail? (lambda (e) (eprintf "~a\n" (exn-message e)) (exit 1))])
                (load-runtime-library lib #:resolver res #:data (resources->data resources) #:parameters parameters
                                      #:valuesets (valuesets->terminology (if vs-dir (read-json-files vs-dir) '())))))
   (define defs (or (and (pair? names) names)
                    (for/list ([d (in-list (cql-library-defs lib))] #:when (cql-def? d)) (symbol->string (cql-def-name d)))))
-  (for ([n (in-list defs)])
-    (printf "~a: ~a\n" n (with-handlers ([cql-error? cql-error-string]) (render (rlib-value rl n))))))
+  (define untranslated (for*/list ([e (in-list errors)] [m (in-value (regexp-match #px"^in define \"([^\"]*)\"" (cql-error-message e)))] #:when m) (cadr m)))
+  (for ([n (in-list defs)] #:unless (member n untranslated))
+    (printf "~a: ~a\n" n (with-handlers ([cql-error? (lambda (e) (set! failed? #t) (cql-error-string e))]) (render (rlib-value rl n)))))
+  (when failed? (exit 1)))
+
+;; emit-errors : (listof cql-error) (listof diagnostic) path-string string -> void   translation errors,
+;; each at its place, then the warnings, in the format asked for
+(define (emit-errors errors warnings file src)
+  (emit-diagnostics (append (for/list ([e (in-list errors)])
+                              (or (let ([d (cql-error-diagnostic e)]) (and d (at-the-name d src)))
+                                  (diagnostic 'cql 'compile 'error (cql-error-message e) (loc file #f #f #f #f))))
+                            warnings)
+                    #:format (current-format) #:text-of (lambda (_) src)))
 
 ;; parse-file : path-string -> cql-library   or exit 1 with the parse diagnostic
 (define (parse-file f)
@@ -89,11 +107,7 @@
     (parameterize ([current-library-resolver (library-resolver file lib-dir)])
       (compile-library/diagnostics (ok-value pr))))
   (unless (and (null? errors) (null? warnings))
-    (emit-diagnostics (append (for/list ([e (in-list errors)])
-                                (or (let ([d (cql-error-diagnostic e)]) (and d (at-the-name d src)))
-                                    (diagnostic 'cql 'compile 'error (cql-error-message e) (loc file #f #f #f #f))))
-                              warnings)
-                      #:format (current-format) #:text-of (lambda (_) src)))
+    (emit-errors errors warnings file src))
   (unless (null? errors) (exit 1))
   (displayln (elm->json-string elm)))
 
@@ -118,7 +132,7 @@
     [(null? args) (usage)]
     [(equal? (car args) "--tck")
      (parameterize ([current-command-line-arguments (list->vector (cdr args))])
-       (dynamic-require '(submod cql/tests/run main) #f))]
+       (run-from-source "cql --tck" '(submod cql/tests/run main)))]
     [(regexp-match? #rx"^-" (car args)) (usage)]
     [(member "--data" args)
      (let loop ([as (cdr args)] [data #f] [vs #f] [libs #f] [names '()] [params '()])

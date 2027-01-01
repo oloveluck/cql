@@ -1,15 +1,16 @@
 # Testing cql
 
-Every suite is vendored with its source and license (`tests/vendor/*/SOURCE.txt`) and gated by a floor
-that only rises. `raco test .` runs them all; the commands below run one with its report.
+This needs Racket and a source checkout. Every suite is kept here with its source and license
+(`tests/vendor/*/SOURCE.txt`), and a test fails when a result falls below the one recorded.
+`raco test .` runs them all; the commands below run one with its report.
 
 ## Results
 
 | Suite | What it checks | Result |
 |---|---|---|
 | HL7 CQL suite (cqframework/cql-tests) | each expression compiled to ELM, run, and compared with the expected value | 1817/1823 (1820 with `CQL_SUBSECOND=distinct`) |
-| Published libraries (FHIRHelpers, CQF Measures, the CQL IG) | each of 32 libraries parses and compiles; each definition's ELM compared with the reference translator's | 32/32 compile; 786/803 definitions ELM-identical |
-| QI-Core libraries (cqframework/ecqm-content-qicore-2024, `tests/qicore-elm-corpus-test.rkt`) | the 98 libraries of the 2024 eCQMs, written against QI-Core 4.1.1: each parses and compiles to ELM over FHIR; each definition's ELM compared with the reference translator's (3.25.0) | 98/98 compile; 1938/2144 definitions ELM-identical |
+| Published libraries (FHIRHelpers, CQF Measures, the CQL IG) | each of 32 libraries parses and compiles; each definition's ELM compared with the reference translator's | 32/32 compile; 788/803 definitions ELM-identical |
+| QI-Core libraries (cqframework/ecqm-content-qicore-2024, `tests/qicore-elm-corpus-test.rkt`) | the 98 libraries of the 2024 eCQMs, written against QI-Core 4.1.1: each parses and compiles to ELM over FHIR; each definition's ELM compared with the reference translator's (3.25.0) | 98/98 compile; 1965/2144 definitions ELM-identical |
 | QI-Core eCQMs (`tests/qicore-measure-test.rkt`) | Breast and Cervical Cancer Screening, Controlling High Blood Pressure, Diabetes Glycemic Status > 9%, over their 190 MADiE test cases: populations against each case's MeasureReport | 188/190 |
 | QDM libraries (cqm-execution's fixtures, `tests/qdm-elm-corpus-test.rkt`) | 42 libraries (QDM 5.0.2 to 5.6) and the ELM their measure documents carry | 41/42 compile; 559/723 definitions ELM-identical (older translators) |
 | QDM measures (`tests/qdm-measure-test.rkt`) | 19 measures over 33 cqm-models patients: cqm-execution's own assertions (proportion, several population sets with strata, continuous-variable and ratio observations), then the expected values stored in the patients | all 31 assertions; 16/26 stored |
@@ -25,10 +26,6 @@ that only rises. `raco test .` runs them all; the commands below run one with it
 | The guide (`tests/guide-test.rkt`) | every CQL example in guide.md translates; the worked example and the common problems it describes behave as written | passes |
 | The manual (`tests/docs-test.rkt`) | scribblings/cql.scrbl renders with no broken reference to its own sections or bindings | passes |
 | Model neutrality (`tests/model-neutral-test.rkt`) | the engine's modules name no data model (no FHIR, its elements or FHIRHelpers) in their code | passes |
-
-When FHIR became one model among others (2026-11-08), every outcome of the previous engine was
-recorded and compared with the new one, value by value: 3,608 suite expressions and outputs, 565 corpus
-definitions, 2,051 eCQM definitions and 76 eCQM population results. None differ.
 
 ## The misses, named
 
@@ -69,11 +66,11 @@ names them):
 - `no-ip-CMS122-Patient`, whose MeasureReport leaves out a patient that meets every initial-population
   criterion.
 
-**Published libraries:** the 17 definitions whose ELM differs are printed by
+**Published libraries:** the 15 definitions whose ELM differs are printed by
 `tests/elm-corpus-test.rkt` (and the QI-Core and QDM ones by their tests), classified by the nodes
 at the first difference — what the reference wrote and what this translator wrote there
 (`Union | Retrieve`, `FunctionRef:ToConcept | Property.code`). The largest classes left:
-- `Union | Retrieve` (QI-Core, 56): the reference translator follows a code element through a
+- `Union | Retrieve` (QI-Core, 57): the reference translator follows a code element through a
   reference — `[MedicationRequest: "VS"]` is also the requests whose `medication` references a
   Medication coded in the value set. Not written here yet (the manual's Limits say so).
 - a property of a value typed as a choice of resources (`ToValue | Property.performed`): the reference
@@ -163,33 +160,25 @@ What each technique is:
 
 - **Compiling to closures.** Each ELM node becomes a closure once. The closures are machine code
   from Racket's Chez Scheme back end, so a node runs with no dispatch on the tree. This is 1.7
-  times on these small patients.
+  times faster on these small patients.
 - **The Core IR's passes.** Loop invariants and sort keys are computed once. These pay on large
   records: a patient of 54,427 records takes 1,007 ms by the closure compiler and 289 ms through
   the Core IR (EXPERIMENTS.md).
 - **FHIRHelpers native**, and a patient's records grouped by code.
 - **Resolved once a library:** names to slots, and each retrieve's plan.
 
-Together these are 3.6 times the walked interpreter.
+Together these make it 3.6 times faster than the walked interpreter.
 
 Run as a plain ELM interpreter, this package is still 3 times faster than cqf-fhir-cr and 25
 times faster than cql-execution. That lead comes from the engine being compiled to machine code
 ahead of time, from its plain data structures, and from preparing a measure once rather than per
 patient.
 
-Finding that last point fixed a defect: asked one patient at a time, `$evaluate-measure` had
-rebuilt the member table of every value set in the content at each call, at 55 ms a case.
-
 ### The repository's own benches
 
 `tests/bench.rkt` times the HL7 suite end to end, an evaluation loop, and the eCQM corpus, each under
-the tree walker and the closure compiler (`CQL_ELM_EVALUATOR=tree|compiled` selects one for a process; the default walks a definition first and takes the route through the Core IR once it has earned it, `tests/ir-evaluator-test.rkt`). On the 76 eCQM patients, with
-their data read up front, one patient takes about 0.32 ms.
+the tree walker and the closure compiler (`CQL_ELM_EVALUATOR=tree|compiled` selects one for a
+process). On the 76 eCQM patients, with their data read up front, one patient takes about 0.32 ms.
 
-Translating used to be parsing, mostly: brag's parser of the grammar cost about 60 µs a token, and
-translating the 98 QI-Core libraries was 13 s of parsing and 0.4 s of everything else. A definition is
-parsed once (the same definition met again — in another library, under another file name, in a
-document being edited — is not parsed again). Since 2026-11-14 a parser written by hand reads every
-text, and since 2026-12-07 a tokenizer written by hand too: every `.cql` file of the repository (190)
-is cut into tokens in 42 ms (450 with the br-parser-tools lexer) and parsed in 329 ms, cold (815 with
-the parser and lexer before that day).
+Every `.cql` file of the repository (190) is cut into tokens in 42 ms and parsed in 329 ms, cold. A
+definition met again, in another library or in a document being edited, is not parsed again.

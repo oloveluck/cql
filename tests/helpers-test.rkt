@@ -30,4 +30,10 @@
 (let-values ([(code out) (run (write! "Age.cql" (string-append head "context Patient\ndefine \"Age\": AgeInYears()\n")) "--data" patient "--now" "2026-01-01")])
   (check-equal? code 0)
   (check-regexp-match #rx"Age: 55" out))
+;; over data, a definition that does not translate is said at its place; the others are answered; exit 1
+(let-values ([(code out) (run (write! "Typo.cql" (string-append head "context Patient\ndefine \"Sex\": Patient.gendr\ndefine \"Two\": 2\n")) "--data" patient)])
+  (check-equal? code 1)
+  (check-regexp-match #rx"Typo[.]cql:4:23: cql compile error: in define \"Sex\": Patient has no element 'gendr'" out)
+  (check-regexp-match #rx"Two: 2" out)
+  (check-false (regexp-match? #rx"interpret error" out)))
 (delete-directory/files dir)

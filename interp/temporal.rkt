@@ -203,10 +203,16 @@
           (and (>= lvl 4) (moment-hour m)) (and (>= lvl 5) (moment-minute m)) (and (>= lvl 6) (moment-second m))
           (if (eq? prec 'millisecond) (moment-frac m) #f) (moment-tzmin m) lvl))  ; frac kept only at ms precision
 
-;; point vs point timing (before/after/same, precision-qualified)
+;; point vs point timing (before/after/same, precision-qualified). A missing millisecond is .0 unless
+;; the operator names millisecond precision: then two moments of one second, only one of them written
+;; to the millisecond, cannot be told apart or called the same.
 (define (point-timing op prec a b)
   (define c (if prec (moment-compare (truncate-moment a prec) (truncate-moment b prec)) (moment-compare a b)))
+  (define (to-the-ms? m) (and (moment-frac m) #t))
   (cond [(eq? c 'empty) cql-null]
+        [(and (eq? prec 'millisecond) (not (eq? (to-the-ms? a) (to-the-ms? b)))
+              (eqv? 0 (moment-compare (truncate-moment a 'second) (truncate-moment b 'second))))
+         cql-null]
         [else (case op
                 [(before) (< c 0)] [(after) (> c 0)] [(same-as) (= c 0)]
                 [(same-or-before) (<= c 0)] [(same-or-after) (>= c 0)] [else cql-null])]))
@@ -349,6 +355,10 @@
   (check-equal? (str (boundary (d "2024-02") 8 #f)) "@2024-02-29")
   (check-equal? (str (boundary (d "2024-02") cql-null #f)) "@2024-02-29T23:59:59.999")
   (check-equal? (str (truncate-moment (dt "2024-03-05T10:30:15") 'minute)) "@2024-03-05T10:30")
+  (for ([op (in-list '(same-as same-or-before before))])
+    (check-equal? (point-timing op 'millisecond (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15.000")) cql-null))
+  (check-equal? (point-timing 'same-as 'second (dt "2024-03-05T10:30:15") (dt "2024-03-05T10:30:15.000")) #t)
+  (check-equal? (point-timing 'before 'millisecond (dt "2024-03-05T10:30:14") (dt "2024-03-05T10:30:15.000")) #t)
   (check-equal? (point-timing 'before 'hour (dt "2024-03-05T10:30") (dt "2024-03-05T10:45")) #f)
   (check-equal? (point-timing 'before #f (dt "2024-03-05T10:30") (dt "2024-03-05T10:45")) #t)
   ;; date arithmetic: a finer duration is coarsened to the moment's precision; out of range errors

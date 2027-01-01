@@ -19,8 +19,8 @@ language quality measures and decision-support rules are published in.
 
 This package runs CQL. You write a @italic{library}, a file of named definitions, and run it over a
 patient's record. Each definition gets a value for that patient: true or false, a number, a date, a
-list of the records that matched. A mistake in the library is reported at its line before anything
-runs.
+list of the records that matched. It also checks a library without running it, and reports every
+mistake at its line.
 
 Part of the @hyperlink["https://oloveluck.github.io/fhir/"]{fhir} family of FHIR languages and tools.
 
@@ -42,12 +42,12 @@ data, and a misspelt name is reported with the one you probably meant.}
 @section[#:tag "first"]{A first example}
 
 @bold{1. Install} the tools as the @hyperlink["https://oloveluck.github.io/fhir/"]{family's front
-page} describes. The command is then @tt{cql}. (With the
-packages installed from source, @tt{raco cql} is the same command.)
+page} describes. The command is then @tt{cql}. Only the parts of this manual about Racket need more:
+Racket, and the packages installed from source, where @tt{raco cql} is the same command.
 
 @bold{2. Have a patient.} A patient's record is a folder of FHIR resources as JSON files. Here it is
 three files in @tt{patient/}: the patient, and two HbA1c results (a blood test used to follow
-diabetes), each naming the patient it belongs to.
+diabetes), each naming the patient it belongs to. Here are @tt{patient.json} and @tt{a1c-1.json}:
 
 @verbatim|{
 {"resourceType": "Patient", "id": "ann", "gender": "female",
@@ -60,7 +60,7 @@ diabetes), each naming the patient it belongs to.
                    "system": "http://unitsofmeasure.org", "code": "%"}}
 }|
 
-The second result is the same with id @tt{a1c-2}, date @tt{2025-09-01} and value @tt{9.4}.
+The third file, @tt{a1c-2.json}, is the same with id @tt{a1c-2}, date @tt{2025-09-01} and value @tt{9.4}.
 
 @bold{3. Write a library}, @tt{adults.cql}:
 
@@ -109,18 +109,19 @@ Highest HbA1c: 9.4
 two matching Observations in full. @litchar{--now} fixes today's date, which @tt{AgeInYears} needs:
 leave it out and the age is as of today.
 
-@bold{5. Make a mistake.} Write @tt{AgeInYear()} and the library is refused, at the place:
+@bold{5. Make a mistake.} Write @tt{AgeInYear()}, and run the command without @litchar{--data}. It
+checks the library and points at the place:
 
 @verbatim{
 $ cql adults.cql
-adults.cql:11:15: cql compile error: in define "Age": unknown function 'AgeInYear'
-  (did you mean `AgeInYears` or `AgeInYearsAt`?)
+adults.cql:11:15: cql compile error: in define "Age": unknown function 'AgeInYear' (did you mean `AgeInYears` or `AgeInYearsAt`?)
  11 | define "Age": AgeInYear()
     |               ^^^^^^^^^
 }
 
-Run without @litchar{--data}, a correct library prints its @italic{ELM}: the form CQL is translated
-into before it runs, which is what other CQL engines exchange (@secref["words"]).
+A correct library prints its @italic{ELM} instead: the form CQL is translated into before it runs,
+and the form CQL engines exchange (@secref["words"]). With @litchar{--data} you get the same message, and the
+other definitions are still answered.
 
 @section{Writing a library}
 
@@ -140,10 +141,11 @@ result O, keep the final ones, give its value". @tt{sort by}, @tt{First}, @tt{La
 @item{@bold{Parameters.} @tt{parameter "Measurement Period" Interval<DateTime>} declares an input
 that is given when the library runs.}
 @item{@bold{Other libraries.} @tt{include Common version '1.0.0' called C} lets you write
-@tt{C."Some Definition"}. An included library is looked for beside the file.}
+@tt{C."Some Definition"}. The library is read from @tt{Common.cql}, beside your file or in the folder
+@litchar{--libraries} names: the file must have the library's name.}
 @item{@bold{Nothing there.} A missing value is @tt{null}, and most operations on null give null:
 comparing a result with no value to 9 is neither true nor false. @tt{Coalesce}, @tt{exists} and
-@tt{is null} are how you say what should happen then.}]
+@tt{is null} say what should happen then.}]
 
 Two things catch most newcomers:
 
@@ -158,8 +160,8 @@ Period"} reads only the span, so a result with a single moment gives null. Say w
 the cast to write.}]
 
 The language itself is described at @hyperlink["https://cql.hl7.org/"]{cql.hl7.org}. The
-repository's @tt{guide.md} has a cheat sheet and worked recipes (the latest value per patient, a
-time window, "never tested"), each one run by the tests.
+repository's @hyperlink["https://github.com/oloveluck/cql/blob/main/guide.md"]{guide.md} has a cheat
+sheet and worked recipes: the latest value per patient, a time window, "never tested".
 
 @section{Running it}
 
@@ -171,24 +173,21 @@ time window, "never tested"), each one run by the tests.
       (list @tt{cql lib.cql --data bundle.json --define Tested} "just the named definitions; repeat it")
       (list @tt{cql lib.cql --data p/ --now 2026-01-01} @elem{what @tt{Today()} and @tt{Now()} answer, so a result can be repeated})
       (list @tt{cql lib.cql --data p/ --valuesets vs/} "ValueSet resources (with expansions) for the library's value sets")
-      (list @tt{cql measure.cql --data p/ --libraries libs/} @elem{includes found as @tt{libs/<Name>.cql}; else beside the file; else the bundled FHIRHelpers 4.0.1 and 4.4.000})
+      (list @tt{cql measure.cql --data p/ --libraries libs/} @elem{included libraries found as @tt{libs/<Name>.cql}, else beside the file, else the FHIRHelpers that comes with this package})
       (list @tt{cql lib.cql --data p/ --parameter "Measurement Period=Interval[…]"} "a parameter as a CQL expression; repeat it")
-      (list @tt{cql lib.cql --data patient.json} "a QDM patient document (cqm-models) is one patient's record too")
-      (list @tt{raco cql --tck [-v]} "the cqframework/cql-tests suite, floor-ratcheted"))]
+      (list @tt{cql lib.cql --data patient.json} @elem{one file: a Bundle, or a QDM patient document (@secref["models"])}))]
 
-@litchar{--data} is one patient's record: a folder of JSON files, one file, or a Bundle. Every
-mistake in a library is reported, not just the first; @litchar{--format text|json|outcome} chooses
-the form (text for a person, JSON or a FHIR OperationOutcome for a program). The command exits with
-0 when all is well, 1 on a CQL error and 2 when it was called wrongly.
+@litchar{--data} is one patient's record: a folder of JSON files, one file, or a Bundle.
+@litchar{--format text|json|outcome} chooses how mistakes are written: text for a person, JSON or a
+FHIR OperationOutcome for a program. The command exits with 1 when a definition has a mistake or
+fails while it runs, and 2 when it was called wrongly. The other definitions are still answered.
 
 @subsection[#:tag "module"]{As a module, from Racket}
 
-A CQL file whose first line is @tt{#lang cql} is a Racket module, so a program can require it and
-call it. The library is checked and translated when the program is built: a mistake in the CQL
-stops the build, at its line, and the built module keeps the translation, so loading it translates
-nothing. @tt{raco make} builds it again when the file or a library it includes changes; a program
-run without building first (@tt{racket main.rkt} over stale compiled files) runs what was last built,
-as for any Racket module.
+Put the line @tt{#lang cql} at the top of a CQL file and it is a Racket module, which a program can
+require and call. Here @tt{adults.cql} has it. The library is checked and translated when the program
+is built, and a mistake in the CQL stops the build at its line. Build with @tt{raco make}, which
+builds again when the file or a library it includes changes.
 
 @racketblock[
 (require json (only-in "adults.cql" evaluate))
@@ -208,15 +207,16 @@ the ones that come with the package (FHIRHelpers).
 
 @subsection{Values}
 
-The answers are Racket values. Integers, strings and booleans are Racket's; @tt{null} is @racket[cql-null]; lists are lists; a
-Decimal is fhirpath's @racket[fp-decimal], a Quantity an @racket[fp-quantity], a date or time a
+The answers are Racket values. Integers, strings, booleans and lists are Racket's;
+@tt{null} is @racket[cql-null]; a Decimal is fhirpath's @racket[fp-decimal], a Quantity an @racket[fp-quantity], a date or time a
 @racket[moment]; intervals, tuples, codes and concepts have their own structs
 (@secref["cql-values"]). @racket[render] prints any of them the way the command line does.
 
 @subsection{The pieces, from Racket}
 
 The steps the module form does for you, one at a time: read the text, translate it to ELM, run it.
-
+@racket[text] is the library, and @racket[resources] and @racket[value-sets] are lists of resources as
+JSON.
 
 @racketblock[
 (require cql/parser/parse cql/compile cql/elm/json cql/run fhir/result/result)
@@ -237,30 +237,37 @@ The steps the module form does for you, one at a time: read the text, translate 
 A quality measure is a library plus a statement of which of its definitions are the measure's
 populations: who is eligible (the denominator) and who met the goal (the numerator). FHIR writes
 that statement as a Measure resource, and the operation @tt{$evaluate-measure} runs it and answers a
-MeasureReport with the counts. It needs somewhere to find the patients, the libraries and the value
-sets; here, a folder:
+MeasureReport with the counts.
+
+Put everything it needs in one folder as FHIR JSON: the Measure, its library and the libraries that
+includes (as Library resources), the value sets and the patients' records. Load the folder into a
+store, and ask for the measure by its url or id:
+
+@verbatim{
+fhir-server load clinic.db ecqm/
+fhir-server evaluate-measure clinic.db http://example.org/Measure/m \
+    --period-start 2021-01-01 --period-end 2021-12-31 --subject Patient/x
+}
+
+From Racket, the same operation reads the folder directly:
 
 @racketblock[
-(require fhir/operation fhir/data-source cql/measure)
+(require json fhir/operation fhir/data-source cql/measure)
+(define measure (call-with-input-file "ecqm/measure.json" read-json))
 (parameterize ([current-data-source (directory->data-source "ecqm/")])
   (apply-operation "$evaluate-measure" measure
                    #:periodStart "2021-01-01" #:periodEnd "2021-12-31" #:subject "Patient/x"))
 ]
 
-With a subject the answer is an individual report: for each group of the Measure, how many of its
-populations the patient is in (or how many of the patient's episodes, for a measure that counts
-encounters and not patients), what each measure observation observed, and the group's score. It
-also carries the patient's supplemental data, the definitions the Measure lists under
-@tt{supplementalData}, as contained Observations. Without a subject the answer is a summary over
+With a subject the answer is an individual report. For each group of the Measure it gives the
+populations the patient is in (or the number of the patient's episodes in each, for a measure that
+counts encounters), what each measure observation observed, and the score. The definitions the
+Measure lists under @tt{supplementalData} are in it too, as contained Observations. Without a subject the answer is a summary over
 every patient in the data. @tt{#:reportType "subject-list"} adds who is in each population.
 
-The scoring types the Quality Measure guide defines are computed: proportion, ratio (also one
-whose numerator and denominator are observations added up), continuous variable (an aggregate of
-what a function of the library observes of each member of the measure population) and cohort. A
-stratifier's strata get their own counts and scores.
-
-Over a server's store, fhir-server serves the same operation
-(@tt{fhir-server evaluate-measure}).
+Four kinds of scoring are computed: proportion, ratio, continuous variable (an average, a median or
+another aggregate of something observed of each case) and cohort. A stratifier's strata get their
+own counts and scores.
 
 Three more operations of a Measure are answered, each defined by FHIR R4:
 
@@ -279,6 +286,22 @@ or not applicable.}]
                  #:periodStart "2021-01-01" #:periodEnd "2021-12-31")
 (apply-operation "Measure/$care-gaps" #:topic "cancer screening" #:subject "Patient/x"
                  #:periodStart "2021-01-01" #:periodEnd "2021-12-31")
+]
+
+Older measures are written over QDM, a data model that is not FHIR (@secref["models"]), and kept as
+cqm-models JSON, the format Bonnie, MADiE and cqm-execution exchange. @racket[cqm-measure-populations]
+computes one. Here @racket[dir] holds the libraries and value sets, @racket[main-library] is the
+measure's own, parsed, and @racket[measure] and @racket[patient] are its documents:
+
+@racketblock[
+(require cql/run cql/cqm)
+(define-values (start end) (cqm-measure-period measure))
+(define rl (load-runtime-library main-library #:resolver (directory-resolver dir)
+             #:data (resources->data (cqm-patient-records patient) #:patient-context? #f)
+             #:valuesets (valuesets->terminology (read-json-files dir)) #:offset 0
+             #:parameters (hash "Measurement Period" (cql-value (format "Interval[@~aZ, @~aZ]" start end)))))
+(cqm-measure-populations measure rl)
+(code:comment "=> (list (hash 'IPP 1 'DENOM 1 'DENEX 0 'NUMER 1)): per population set, then stratum")
 ]
 
 @subsection[#:tag "library-operations"]{A library as a FHIR resource: @tt{$evaluate} and @tt{$cql}}
@@ -329,22 +352,6 @@ OperationOutcome in its place, and the others are still answered.
 A Library that carries only its ELM (no CQL) runs too: its definitions are asked by name. No
 expression can be read in such a Library, since reading one needs the CQL's translation.
 
-A measure in the cqm-models format (a QDM measure document, as Bonnie, MADiE's QDM side and
-cqm-execution hold it) is computed by @racket[cqm-measure-populations]: proportion, ratio, continuous
-variable and cohort scoring, patient- or episode-based, with strata and observations, the way
-cqm-execution computes them:
-
-@racketblock[
-(require cql/run cql/cqm)
-(define-values (start end) (cqm-measure-period measure))
-(define rl (load-runtime-library main-library #:resolver (directory-resolver dir)
-             #:data (resources->data (cqm-patient-records patient) #:patient-context? #f)
-             #:valuesets (valuesets->terminology (read-json-files dir)) #:offset 0
-             #:parameters (hash "Measurement Period" (cql-value (format "Interval[@~aZ, @~aZ]" start end)))))
-(cqm-measure-populations measure rl)
-(code:comment "=> (list (hash 'IPP 1 'DENOM 1 'DENEX 0 'NUMER 1)): per population set, then stratum")
-]
-
 @section[#:tag "models"]{Data models}
 
 CQL does not know what a patient record looks like; a @italic{data model} tells it. The model
@@ -352,30 +359,22 @@ names the kinds of record (Observation, Encounter …), what each contains, and 
 its code. A library's @tt{using} line picks the model. These come installed:
 
 @itemlist[
-@item{@bold{FHIR 4.0.1}, the ModelInfo the reference translator ships. Include FHIRHelpers for the
-implicit conversions between FHIR elements and CQL's types.}
-@item{@bold{FHIR 5.0.0} and @bold{FHIR 6.0.0-ballot4} (R5, and the fourth ballot of R6):
-@tt{using FHIR version '6.0.0-ballot4'} with @tt{include FHIRHelpers version '6.0.0-ballot4'}. The
-reference translator ships no FHIR model for these versions, so each is made here from the
-version's core package, by the rules the 4.0.1 ModelInfo follows; made from the R4 package the same
-way, the model is the reference's class for class (@filepath{tests/core-model-test.rkt}). A library
-reads the version's own elements: a medication is @tt{M.medication.concept} where R4 wrote
+@item{@bold{FHIR 4.0.1} (R4). Include FHIRHelpers, which converts between FHIR elements and CQL's
+types.}
+@item{@bold{FHIR 5.0.0} (R5) and @bold{FHIR 6.0.0-ballot4} (the fourth ballot of R6):
+@tt{using FHIR version '5.0.0'} with @tt{include FHIRHelpers version '5.0.0'}, and likewise for R6. A
+library reads the version's own elements: a medication is @tt{M.medication.concept} where R4 wrote
 @tt{M.medication as CodeableConcept}. A @tt{using FHIR} that states no version means 4.0.1.}
-@item{@bold{QI-Core} 4.1.1, 5.0.0, 6.0.0 and @bold{US Core} 3.1.1, 6.1.0: views over FHIR. A library
-is typed by their profiles and its ELM reads FHIR, as the reference translator writes it: a retrieve
-names the FHIR class with the profile as its template; each element with a mapping in the ModelInfo
-reads through it (@tt{FHIRHelpers.ToConcept(C.verificationStatus)}, an extension or a component as
-the query that finds it). The data is plain FHIR JSON. QI-Core 4.1.1's NotDone profiles match a
-value set both ways: by code, and by the value set the action was not done for.}
-@item{@bold{QDM} 5.0.2 to 5.6, over cqm-models JSON: a patient document's @tt{dataElements}, each
-naming its class under @tt{_type}; a @tt{Positive…}/@tt{Negative…} retrieve selects the data
-elements without or with a @tt{negationRationale}.}]
+@item{@bold{QI-Core} 4.1.1, 5.0.0, 6.0.0 and @bold{US Core} 3.1.1, 6.1.0: FHIR as profiled in the
+United States. You write the names of their profiles and elements, and the data is plain FHIR JSON.}
+@item{@bold{QDM} 5.0.2 to 5.6, over cqm-models JSON: a patient document with a list of
+@tt{dataElements}. A retrieve names a QDM datatype by its label,
+@tt{["Encounter, Performed": "Hospice care"]}.}]
 
-You can add a model of your own without writing code. It is two pieces of data: its ModelInfo (the
-standard description of a model, the same file other CQL tools read) and its
-@deftech{representation}, which says how its records are written as JSON. A representation is a settings file
-(@tt{<model>.representation.rktd} beside the ModelInfo, in a directory named by @tt{CQL_MODEL_PATH}),
-an association list of:
+You can add a model of your own without writing code. It is two files in a directory named by
+@tt{CQL_MODEL_PATH}: its @italic{ModelInfo}, the standard description of a model that other CQL tools
+read too, and beside it @tt{<model>.representation.rktd}, its @deftech{representation}, which says how
+its records are written as JSON. The representation is a list of settings:
 
 @tabular[#:style 'boxed #:sep @hspace[2]
 (list (list @bold{setting} @bold{meaning} @bold{FHIR / QDM})
@@ -390,9 +389,9 @@ an association list of:
       (list @tt{code-system-prefix} "what a bare code system is read with" @elem{— / @tt{"urn:oid:"}})
       (list @tt{profiles} "rules making a record of class B its profile <prefix>B" @elem{— / @tt{Negative}/@tt{Positive} by @tt{negationRationale}}))]
 
-A model can also be made from logical StructureDefinitions (FSH @tt{Logical:}):
-@tt{cql/model/structure-definitions}, which a workspace's @tt{models} setting uses. The engine names
-no model: a test fails if its code ever does.
+A model can also be made from logical models written in FSH (@tt{Logical:}). In an
+@hyperlink["https://oloveluck.github.io/fhir/fhir-mcp/index.html"]{fhir-mcp} workspace the @tt{models}
+setting names them; from Racket, use @tt{cql/model/structure-definitions}.
 
 @section{In an editor, and for an AI agent}
 
@@ -412,14 +411,15 @@ and @tt{.claude/skills/cql} is the same workflow for an agent using the command 
 
 @itemlist[
 @item{@bold{FHIR versions.} The FHIR models installed are 4.0.1 (R4), 5.0.0 (R5) and 6.0.0-ballot4
-(R6's ballot). Only 4.0.1 is the reference translator's: the ELM written for the other two cannot be
-compared with a reference translator's, because none has a model for them, and no published
-measures are written for them. QI-Core and US Core read FHIR 4.0.1.}
+(R6's ballot). The reference translator, HL7's own CQL-to-ELM tool, has a model for 4.0.1 only, so the
+models for the other two are made by this package from each version's definitions, and their ELM
+cannot be compared with the reference's. QI-Core and US Core read FHIR 4.0.1.}
 @item{@bold{What a retrieve filters by.} The record's type and its code. A date range written inside
 a retrieve is not applied (write it as a @tt{where}), and naming a profile in a retrieve does not
 filter out records that do not conform to it.}
-@item{@bold{One patient at a time.} The Patient context applies when the data holds exactly one
-patient; records are tied to the patient through the links the model declares (in FHIR:
+@item{@bold{One patient at a time.} @litchar{--data} should hold one patient: with more, a
+definition about the patient is an error. To run a library over many, use a fhir-mcp workspace or a
+measure. Records are tied to the patient through the links the model declares (in FHIR:
 @tt{subject}, @tt{patient}, @tt{performer} …).}
 @item{@bold{Value sets must be given.} Membership is decided from the ValueSet resources you supply:
 their listed expansion, else the codes they enumerate. A value set defined by a rule ("all
@@ -432,14 +432,10 @@ by the codes the Measure filters on. @tt{$care-gaps} is FHIR R4's operation, not
 Vinci DEQM guide defines.}
 @item{@bold{A time to the second beside a time to the millisecond.} This engine compares
 @tt{@"@"2024-01-01T10:00:00} with @tt{@"@"2024-01-01T10:00:00.000} as the specification says:
-seconds and milliseconds are one precision compared as a decimal, so the two are equal. Only an
-operator that names millisecond precision (@tt{same millisecond as}) keeps them apart, and then
-the answer is null. HL7's test suite expects null in three tests that name no precision, and
-cqf-fhir-cr answers null; cql-execution reads the two as one in a duration and as two in a
-comparison. Setting the environment variable @tt{CQL_SUBSECOND=distinct} gives the suite's
-reading.}
-@item{@bold{A definition that does not translate} does not stop the rest of its library when the
-library runs over data: that definition reports its error and the others are answered.}
+seconds and milliseconds are one precision compared as a decimal, so the two are equal. An operator
+that names the precision (@tt{same millisecond as}) keeps them apart, and then the
+answer is null. HL7's test suite expects null in three tests that name no precision. Set the
+environment variable @tt{CQL_SUBSECOND=distinct} for that reading.}
 @item{@bold{QDM versions.} A measure written for one version of QDM reads data of another as it is: a
 QDM 5.3 measure's @tt{principalDiagnosis} is simply absent from QDM 5.5 data.}
 @item{@bold{A code through a reference.} A retrieve filters by the code its records hold:
@@ -467,7 +463,8 @@ function's name. An empty @tt{Concept @"{" @"}"} is a Concept with no codes. CQL
 @item{@bold{Retrieve}: the square-bracket expression that fetches a patient's records of one kind,
 @tt{[Observation: "HbA1c"]}.}
 @item{@bold{ELM} (Expression Logical Model): the standard machine-readable form of a library. CQL is
-translated to ELM, and the ELM is what runs. Tools exchange it as JSON.}
+translated to ELM, and the ELM is what runs. Tools exchange it as JSON. The @bold{reference translator}
+is HL7's own CQL-to-ELM tool.}
 @item{@bold{Data model}, @bold{ModelInfo}: the description of the records a library talks about.
 ModelInfo is the standard file format for one.}
 @item{@bold{FHIRHelpers}: the standard library that converts between FHIR's values and CQL's own
@@ -482,40 +479,24 @@ interoperability. @bold{QDM}: the Quality Data Model, an older, non-FHIR model f
 
 @section{How it is tested}
 
-Against published work, not only its own examples:
-
 @itemlist[
-@item{HL7's CQL test suite: 1817 of 1823 expressions give the expected value. Three that do not
-are places where the suite disagrees with itself, and three expect null where the specification's
-seconds-and-milliseconds rule in Limits decides (1820 with @tt{CQL_SUBSECOND=distinct}).}
-@item{Published libraries, compared definition by definition with the ELM the reference translator
-produces: 788 of 803 identical for 32 FHIR libraries, 1965 of 2144 for the 98 QI-Core libraries of
-the 2024 quality measures.}
-@item{Published measures over their own test patients: 71 of 76 for four FHIR measures, 188 of 190
-for four QI-Core measures; for QDM, all 31 of cqm-execution's own checks.}
-@item{All 71 quality measures of the 2024 QI-Core set, over the 3,509 test cases published with
-them: 3,452 give the published populations and observations. Of the others, one turns on the
-seconds-and-milliseconds rule in Limits and 43 need a value set the published content does not
-include. This runs in the examples repository, which fetches the measures.}
-@item{Speed, beside the other open-source CQL engines on the same 3,509 cases and one machine: a
-case takes 0.8 ms here (median, the measure already compiled), 8.6 ms in cqf-fhir-cr (Java, the
-engine HAPI FHIR uses) and 70.6 ms in cql-execution (JavaScript). They give MADiE's populations
-for 3,452, 2,528 and 3,375 cases. A population of 11,600 patients takes 1.96 s on one thread here,
-4.5 s in fhir4ds (CQL as SQL in DuckDB, on four cores) and 766 s in cql-execution. The other
-engines interpret ELM; this one compiles a library once into closures that run as machine code
-and prepares a measure once, not for every patient. @tt{TESTING.md} has the tables and what each
-technique is worth.}
-@item{Libraries are tokenized and parsed by hand-written code, for speed. The grammar HL7 posts
-with the specification, the cql.g4 of CQL 2.0.0, is given to ANTLR in a test, and the lexer and
-parser ANTLR makes of it must cut every text into the same tokens, read exactly the texts this
-parser reads, refuse the others at the same token and nest what they read the same way: over
-98,000 texts (every library and suite expression the repository holds, generated ones, ones with
-a token changed) and every string of up to three characters. Every difference falls in a named,
-counted class (2.0's trial-use forms above, which are not read; the 1.3 @tt{timezone}, which is).
-The same is done with the previous release's grammar, CQL 1.5.3. A port of the grammar to brag and
-of its token rules to a Racket lexer are held to the parser and the tokenizer in use the same way.}]
+@item{HL7's CQL test suite: 1817 of 1823 expressions give the expected value. In three of the others
+the suite disagrees with itself; three turn on the seconds-and-milliseconds rule in Limits.}
+@item{Published libraries, compared definition by definition with the reference translator's ELM: 788
+of 803 identical for 32 FHIR libraries, 1965 of 2144 for the 98 QI-Core libraries of the 2024 quality
+measures.}
+@item{All 71 quality measures of the 2024 QI-Core set, over the 3,509 test cases published with them:
+3,452 give the published populations and observations. 43 of the others need a value set the published
+content does not include.}
+@item{Speed, on those 3,509 cases and one machine: a case takes 0.8 ms here (median, the measure
+already compiled), 8.6 ms in cqf-fhir-cr (Java, the engine HAPI FHIR uses) and 70.6 ms in
+cql-execution (JavaScript).}
+@item{The grammar HL7 publishes for CQL 2.0.0 is given to the ANTLR parser generator, and what it reads
+is compared with what this package reads over about 99,000 texts. Every difference is one of the named
+cases in @tt{TESTING.md}.}]
 
-The repository's @tt{TESTING.md} names every case that differs and why.
+The repository's @hyperlink["https://github.com/oloveluck/cql/blob/main/TESTING.md"]{TESTING.md} names
+every case that differs and why, and how to run each suite.
 
 @section{Reference}
 
@@ -667,7 +648,7 @@ sets' members) worked out once. @racket[load-runtime-library] is one use of it.
 module find their includes.}
 @defproc[(bundled-library [name (or/c symbol? string?)] [version (or/c string? #f)]) (or/c cql-library? #f)]{
 A library the package ships (the @tt{.cql} files of its @tt{libraries/}): @tt{<name>-<version>.cql}
-when that version is there, else @tt{<name>.cql} (FHIRHelpers 4.4.000 and 4.0.1). These are parsed
+when that version is there, else @tt{<name>.cql} (FHIRHelpers 4.0.1, 4.4.000, 5.0.0 and 6.0.0-ballot4). These are parsed
 and translated once, when the package itself is built, so including one costs a program no parsing
 or translation; a @tt{FHIRHelpers.cql} beside your own file is used in its place.}
 @defproc[(cql-value [text string?] [#:offset offset (or/c exact-integer? #f) #f]) any/c]{
@@ -813,7 +794,7 @@ passed over in silence.}
 @defmodule[cql/model/modelinfo]
 
 The data models a library's @tt{using} names. FHIR 4.0.1 (the ModelInfo the reference translator
-ships) is installed; any other model is a ModelInfo document (in @racket[current-model-directories] or
+ships), 5.0.0 and 6.0.0-ballot4, QI-Core, US Core and QDM are installed; any other model is a ModelInfo document (in @racket[current-model-directories] or
 @tt{CQL_MODEL_PATH}), registered with @racket[register-model!], or made on request by a provider in
 @racket[current-model-providers] (from logical models: @tt{cql/model/structure-definitions}). How a
 model's data looks is its representation (@tt{cql/representation}), declared as data beside it. The

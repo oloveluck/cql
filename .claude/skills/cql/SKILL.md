@@ -9,13 +9,13 @@ Read [`guide.md`](../../../guide.md) first: the language in brief, a checked che
 example, the data models, and the common problems (that guide is what fhir-mcp serves as
 `learn://cql`). This skill is the workflow around it: the commands, the loop, and the Racket API.
 
-`cql` and `raco cql` are the same tool (the standalone build is `dist/bin/cql`).
+`cql` and `raco cql` are the same tool (`cql` is the downloaded one, which needs no Racket).
 
 ## The loop
 1. **Translate.** `raco cql lib.cql` prints the ELM and exits 0, or lists every translation error,
    each at its line and naming its definition, and exits 1:
    ```
-   gap.cql:9:16: cql compile error: in define "Typo": unknown function 'Cuont'
+   gap.cql:9:16: cql compile error: in define "Typo": unknown function 'Cuont' (did you mean `Count`?)
    ```
    An unknown name is positioned at the name (`define "Typo": Cuont(…)`, column 16); any other
    translation error at its `define`.
@@ -29,7 +29,8 @@ example, the data models, and the common problems (that guide is what fhir-mcp s
        --define Gap --define Tests
    ```
    Every define is printed (or only the `--define`s), one per line, `name: value`. A definition that
-   fails at run time prints its error in place of a value.
+   does not translate is reported as in step 1, one that fails at run time prints its error in place
+   of a value; the others are still answered, and the exit is 1.
 3. **Narrow it down.** When a define is wrong, print the defines it uses (`--define` each one) and
    work down to the retrieve. A retrieve that comes back empty is a code or value-set problem (is the
    code in the expansion? is the value set given?); a `where` that drops everything is usually null

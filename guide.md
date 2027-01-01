@@ -85,7 +85,8 @@ define "Name": Combine(First(Patient.name).given, ' ') + ' ' + First(Patient.nam
 With results of 9.6% (January) and 8.9% (June), `Latest Value` is the June Quantity (8.9 %),
 `Latest Number` is 8.9 (to sort or compute with) and `Latest Result` is `8.9 %`, the value with its unit
 as a person reads it (the Quantity's `unit` when the record has one, else its UCUM `code`: data
-written in FSH, as SUSHI writes it, carries the code alone) (plain columns for a table, where a Quantity would be a JSON object), and `Poorly Controlled` is `false`; with no result it is `null`, so ask `"Latest" is null`
+written in FSH, as SUSHI writes it, carries the code alone). Both are plain columns for a table, where
+a Quantity would be a JSON object. `Poorly Controlled` is `false`; with no result it is `null`, so ask `"Latest" is null`
 for "never tested" (or `Coalesce("Poorly Controlled", false)` when a table should say false for them).
 `Name` is the patient's given names and family name, for a table a person reads.
 
@@ -147,7 +148,8 @@ cql gap.cql --data patient.json --define Gap --libraries cql/ --valuesets values
 them. `--libraries` holds the libraries it includes (FHIRHelpers is bundled), `--valuesets` the
 expanded value sets (FHIR ValueSets, or cqm-models value set arrays). `--now 2025-06-30T12:00:00Z`
 fixes what `Now()`, `Today()` and `AgeInYears()` read, so a run gives the same answer tomorrow. A
-translation error names its definition and line, and exits 1.
+translation error names its definition and line, and the exit is 1. With `--data`, the other
+definitions are still answered.
 
 **As a module.** A file that starts with `#lang cql` is a Racket module providing `elm`, `elm-json`
 and `(evaluate resources #:parameters h #:valuesets vss #:now t #:define name)`: the define-name to
